@@ -1,10 +1,16 @@
 import PEqualNP.Defs
 
+-- The value is 8: an explicit circuit of 8 gates (found by a search) for the upper half; for the lower
+-- half a certified frontier search, the Run machinery of PEqualNP.Outside.V_meta_9967__k9 (itself after
+-- L-meta-927), with a certificate produced by our own generator.
+
 namespace PEqualNP.Outside.V_meta_93936__k8_aux
 
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
 
 abbrev BFn (n : ℕ) := (Fin n → Bool) → Bool
+
+-- Section 1: Self-contained circuit simplification, relabeling, and gate elimination
 
 def wiresFrom (gs : List Gate) (w : List Bool) : List Bool :=
   gs.foldl (fun w g => w ++ [g.op.eval (g.inputs.map fun i => w.getD i false)]) w
@@ -281,6 +287,8 @@ theorem elim_clean (n : ℕ) (gs : List Gate) : ∀ acc : List Stat × List Gate
             intro s hs
             obtain ⟨a, _, rfl⟩ := List.mem_map.1 hs
             exact hv a) g0 (by rw [← hr, ho]; rfl)
+
+-- Section 2: Self-contained Run, Reach, NatRun, and barrier checker
 
 def val (gs : List Gate) (n : ℕ) (a : ℕ) : BFn n :=
   fun x => (wiresFrom gs (List.ofFn x)).getD a false
@@ -733,6 +741,7 @@ theorem run_bits {m y s xs} (h : NatRun m y s xs) (i j : Nat)
       ite_false, ite_true, kept, List.mem_cons] at hmem <;>
       rcases hmem with rfl | hr <;> first | simp [ha, hb] | exact hw _ (by simp only [List.mem_cons]; tauto)
 
+
 theorem keep_perm {α : Type} {xs ys : List α} (p : xs.Perm ys) (b : Bool) (a : α) :
     (kept b a xs).Perm (kept b a ys) := by cases b <;> simpa [kept] using p
 
@@ -854,6 +863,7 @@ theorem eraseN_eq : ∀ (l : List Nat) (a : Nat), eraseN l a = l.erase a
           · exact absurd (Nat.eq_of_beq_eq_true hb) h
         simp [h1, h]
 
+/-- `next` with the plain primitives the kernel reduces in one step each -/
 def nextF (m : Nat) (slack : Nat) (ws : List Nat) (f : Nat → List Nat → Bool) : Bool :=
   ws.any fun a =>
     let ra := eraseN ws a
@@ -948,11 +958,14 @@ theorem bits_le {m y s ws} (h : NatRun m y s ws) (hl : ws.length = s+1) (i j : N
         first | exact Bool.or_le_or ha hb | exact Bool.and_le_and ha hb | grind
     · exact hw _ (by simp [ht])
 
+
 theorem extend_run {α inv meet join y s t a r} (h : @Run α inv meet join y s (a::r))
     (hle : s ≤ t) : Run inv meet join y t (a::r) := by
   induction t, hle using Nat.le_induction with
   | base => exact h
   | succ t hle ih => exact Run.one false false ih
+
+-- Family 1: a certified frontier search (Run states closed under the moves of `next`)
 
 theorem run_nil {α inv meet join y t} (h : @Run α inv meet join y t []) : False := by
   have key : ∀ t ws, @Run α inv meet join y t ws → ws ≠ [] := by
@@ -966,10 +979,7 @@ theorem run_nil {α inv meet join y t} (h : @Run α inv meet join y t []) : Fals
 
 def isort (l : List ℕ) : List ℕ := l.insertionSort (· ≤ ·)
 
-inductive BT where
-  | lf : BT
-  | nd : BT → ℕ → List ℕ → List (ℕ × ℕ) → BT → BT
-
+/-- search key of a state: entries in base 2^64 after a leading 1 (only steers the search) -/
 def keyL (x : List ℕ) : ℕ := x.foldl (fun a e => Nat.lor (Nat.shiftLeft a 64) e) 1
 
 def leqL : List ℕ → List ℕ → Bool
@@ -995,71 +1005,51 @@ def ltL : List ℕ → List ℕ → Bool
   | _ :: _, [] => false
   | a :: s, b :: t => Nat.blt a b || (Nat.beq a b && ltL s t)
 
-def BT.memK : BT → ℕ → List ℕ → Bool
-  | .lf, _, _ => false
-  | .nd l c k _ r, e, x => (Nat.beq e c && leqL x k) || (if Nat.blt e c then l.memK e x else r.memK e x)
+/-- the state table is a Mathlib `BinaryTree` whose nodes carry (search key, state, hint list) -/
+def tmemK : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) → ℕ → List ℕ → Bool
+  | .nil, _, _ => false
+  | .node (c, k, _) l r, e, x => (Nat.beq e c && leqL x k) || (if Nat.blt e c then tmemK l e x else tmemK r e x)
 
-def BT.mem (T : BT) (x : List ℕ) : Bool := T.memK (keyL x) x
-
-def BT.toList : BT → List (List ℕ)
-  | .lf => []
-  | .nd l _ k _ r => l.toList ++ k :: r.toList
-
-theorem BT.memK_toList : ∀ (T : BT) (e : ℕ) (x : List ℕ), T.memK e x = true → x ∈ T.toList
-  | .lf, _, x, h => by simp [BT.memK] at h
-  | .nd l c k _ r, e, x, hm => by
-      simp only [BT.memK, Bool.or_eq_true, Bool.and_eq_true] at hm
-      simp only [BT.toList, List.mem_append, List.mem_cons]
-      rcases hm with he | hm
-      · exact Or.inr (Or.inl (leqL_eq x k he.2))
-      · split at hm
-        · exact Or.inl (BT.memK_toList l e x hm)
-        · exact Or.inr (Or.inr (BT.memK_toList r e x hm))
-
-theorem BT.mem_toList (T : BT) (x : List ℕ) (h : T.mem x = true) : x ∈ T.toList :=
-  BT.memK_toList T _ x h
+def tmem (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (x : List ℕ) : Bool := tmemK T (keyL x) x
 
 theorem all_app {α : Type} {p : α → Bool} {A B : List α} (ha : A.all p = true) (hb : B.all p = true) :
     (A ++ B).all p = true := by
   rw [List.all_append, ha, hb]; rfl
 
-theorem cover {p : List ℕ → List (ℕ × ℕ) → Bool} (T : BT) (L : List (List ℕ × List (ℕ × ℕ)))
-    (hK : T.toList = L.map Prod.fst) (hL : L.all (fun kh => p kh.1 kh.2) = true) :
-    ∀ x, T.mem x = true → ∃ h, p x h = true := by
-  intro x hx
-  have h1 := BT.mem_toList T x hx
-  rw [hK, List.mem_map] at h1
-  obtain ⟨kh, hkh, rfl⟩ := h1
-  exact ⟨kh.2, List.all_eq_true.1 hL kh hkh⟩
+/-- every stored state passes `p` with its own stored hint list -/
+def tallB (p : List ℕ → List (ℕ × ℕ) → Bool) : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) → Bool
+  | .nil => true
+  | .node (_, k, h) l r => tallB p l && p k h && tallB p r
 
-def BT.allB (p : List ℕ → List (ℕ × ℕ) → Bool) : BT → Bool
-  | .lf => true
-  | .nd l _ k h r => l.allB p && p k h && r.allB p
-
-theorem BT.allB_memK (p : List ℕ → List (ℕ × ℕ) → Bool) : ∀ (T : BT) (e : ℕ) (x : List ℕ),
-    T.allB p = true → T.memK e x = true → ∃ h, p x h = true
-  | .lf, _, _, _, hm => by simp [BT.memK] at hm
-  | .nd l c k h r, e, x, ha, hm => by
-      simp only [BT.allB, Bool.and_eq_true] at ha
-      simp only [BT.memK, Bool.or_eq_true, Bool.and_eq_true] at hm
+theorem tallB_memK (p : List ℕ → List (ℕ × ℕ) → Bool) :
+    ∀ (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (e : ℕ) (x : List ℕ),
+    tallB p T = true → tmemK T e x = true → ∃ h, p x h = true
+  | .nil, _, _, _, hm => by simp [tmemK] at hm
+  | .node (c, k, h) l r, e, x, ha, hm => by
+      simp only [tallB, Bool.and_eq_true] at ha
+      simp only [tmemK, Bool.or_eq_true, Bool.and_eq_true] at hm
       rcases hm with he | hm
       · exact ⟨h, by rw [leqL_eq x k he.2]; exact ha.1.2⟩
       · split at hm
-        · exact BT.allB_memK p l e x ha.1.1 hm
-        · exact BT.allB_memK p r e x ha.2 hm
+        · exact tallB_memK p l e x ha.1.1 hm
+        · exact tallB_memK p r e x ha.2 hm
 
-theorem allB_nd {p : List ℕ → List (ℕ × ℕ) → Bool} {l r : BT} {c : ℕ} {k : List ℕ} {h : List (ℕ × ℕ)}
-    (hl : l.allB p = true) (hk : p k h = true) (hr : r.allB p = true) : (BT.nd l c k h r).allB p = true := by
-  simp only [BT.allB, hl, hk, hr, Bool.and_self]
+theorem allB_nd {p : List ℕ → List (ℕ × ℕ) → Bool} {l r : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))}
+    {c : ℕ} {k : List ℕ} {h : List (ℕ × ℕ)}
+    (hl : tallB p l = true) (hk : p k h = true) (hr : tallB p r = true) :
+    tallB p (BinaryTree.node (c, k, h) l r) = true := by
+  simp only [tallB, hl, hk, hr, Bool.and_self]
 
-theorem cover_allB {p : List ℕ → List (ℕ × ℕ) → Bool} (T : BT) (hT : T.allB p = true) :
-    ∀ x, T.mem x = true → ∃ h, p x h = true :=
-  fun x hx => BT.allB_memK p T _ x hT hx
+theorem cover_allB {p : List ℕ → List (ℕ × ℕ) → Bool} (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)))
+    (hT : tallB p T = true) : ∀ x, tmem T x = true → ∃ h, p x h = true :=
+  fun x hx => tallB_memK p T _ x hT hx
 
+/-- bit `i` is set when some wire differs at points `i` and `d + i` -/
 def accD (d : ℕ) : List ℕ → ℕ
   | [] => 0
   | w :: t => Nat.lor (Nat.xor w (Nat.shiftRight w d)) (accD d t)
 
+/-- the union of the wires that are false at point `q` -/
 def accM (q : ℕ) : List ℕ → ℕ
   | [] => 0
   | w :: t => bif Nat.testBit w q then accM q t else Nat.lor w (accM q t)
@@ -1108,10 +1098,12 @@ theorem land_of {R X : ℕ} (h : ∀ i, R.testBit i = true → X.testBit i = tru
 
 theorem blt_lt {a b : ℕ} (h : Nat.blt a b = true) : a < b := by simpa [Nat.blt_eq] using h
 
+/-- copies of `v` (width `n`) at the offsets given by the gaps -/
 def spr (n v : ℕ) : List ℕ → ℕ
   | [] => 0
   | g :: gs => (v + spr n v gs * 2 ^ n) * 2 ^ g
 
+/-- which bit of `v` lands at position `p` of `spr n v gs` -/
 def sbit (n : ℕ) : List ℕ → ℕ → Option ℕ
   | [], _ => none
   | g :: gs, p => if p < g then none else if p - g < n then some (p - g) else sbit n gs (p - g - n)
@@ -1141,6 +1133,7 @@ theorem spr_bit {n v : ℕ} (hv : v < 2 ^ n) : ∀ (gs : List ℕ) (p : ℕ),
           rw [spr_bit hv gs (p - g - n)]
           simp [h1, h2, h3, testBit_lt_false hv h3]; intro _; omega
 
+/-- one wire, all distances at once: bit `p` is `v i` xor `v j` for the pair `(i, j)` read at `p` -/
 def xw (A B M w : ℕ) : ℕ := Nat.xor (Nat.mul (Nat.land w M) A) (Nat.mul (Nat.land w M) B)
 
 def accP (A B M : ℕ) : List ℕ → ℕ
@@ -1157,6 +1150,7 @@ theorem accP_of (A B M p : ℕ) : ∀ (ws : List ℕ) (w : ℕ), w ∈ ws → (x
       · left; exact hx
       · right; exact accP_of A B M p t w hw' hx
 
+/-- `pD = (A,B) :: (R,M) :: (n,K) :: G`, `G` the gap pairs of the two copy layouts -/
 def distOK (pD : List (ℕ × ℕ)) (ws : List ℕ) : Bool :=
   match pD with
   | (A, B) :: (R, M) :: _ :: _ => Nat.beq (Nat.land R (accP A B M ws)) R
@@ -1241,6 +1235,8 @@ def via (y : ℕ) (pD pM : List (ℕ × ℕ)) (t : ℕ) (ws : List ℕ) : Bool :
   Nat.ble ws.length (t + 1) && (t != 0 || leqL ws [y]) && distOK pD ws &&
     (ws.length != t + 1 || monoOK pM ws)
 
+/-- `pD`: the packed distance data checked by `prsD`.
+`pM` entries `(q, P)`: `y q` is false and every bit of `P` is a true point of `y`. -/
 def prsOK (m y : ℕ) (pD pM : List (ℕ × ℕ)) : Bool :=
   prsD m y pD &&
   pM.all (fun qp => Nat.beq (Nat.land qp.2 y) qp.2 && !Nat.testBit y qp.1)
@@ -1284,6 +1280,7 @@ theorem via_sound {m y : ℕ} {pD pM : List (ℕ × ℕ)} (hp : prsOK m y pD pM 
       exact absurd this (by decide)
     · left; simpa using hlen
 
+/-- a bit map of tables: bit `k` of `actL pi w` is bit `pi[k]` of `w` (a symmetry of the target) -/
 def actL : List ℕ → ℕ → ℕ
   | [], _ => 0
   | p :: ps, w => Nat.bit (w.testBit p) (actL ps w)
@@ -1324,16 +1321,17 @@ theorem symOK_mem {m y : ℕ} {G : List (List ℕ)} (hG : symOK m y G = true) {p
   simp only [Bool.and_eq_true] at this
   exact ⟨Nat.eq_of_beq_eq_true this.1, Nat.eq_of_beq_eq_true this.2⟩
 
-def hfind (G : List (List ℕ)) (T : BT) (t : ℕ) (h : List (ℕ × ℕ)) (tag : ℕ) (ys : List ℕ) : Bool :=
+/-- a successor not stored as it is may be stored up to the symmetry named by its hint -/
+def hfind (G : List (List ℕ)) (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (t : ℕ) (h : List (ℕ × ℕ)) (tag : ℕ) (ys : List ℕ) : Bool :=
   match h.lookup tag with
   | some j =>
     match G[j]? with
-    | some pi => T.mem (t :: isort (ys.map (actL pi)))
+    | some pi => tmem T (t :: isort (ys.map (actL pi)))
     | none => false
   | none => false
 
-theorem hfind_false {m y : ℕ} {G : List (List ℕ)} (hG : symOK m y G = true) (T : BT) (t : ℕ)
-    (ih : ∀ ws, NatRun m y t ws → T.mem (t :: isort ws) = false)
+theorem hfind_false {m y : ℕ} {G : List (List ℕ)} (hG : symOK m y G = true) (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (t : ℕ)
+    (ih : ∀ ws, NatRun m y t ws → tmem T (t :: isort ws) = false)
     (h : List (ℕ × ℕ)) (tag : ℕ) {ys : List ℕ} (hys : NatRun m y t ys) : hfind G T t h tag ys = false := by
   unfold hfind
   split
@@ -1345,44 +1343,44 @@ theorem hfind_false {m y : ℕ} {G : List (List ℕ)} (hG : symOK m y G = true) 
     · rfl
   · rfl
 
-def stepOK (m y : ℕ) (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BT) :
+def stepOK (m y : ℕ) (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) :
     List ℕ → List (ℕ × ℕ) → Bool
   | [], _ => false
   | 0 :: _, _ => false
   | (t + 1) :: es, h => !(nextF m (t + 2 - es.length) es
-      (fun tag ys => via y pD pM t ys && !T.mem (t :: isort ys) && !hfind G T t h tag ys))
+      (fun tag ys => via y pD pM t ys && !tmem T (t :: isort ys) && !hfind G T t h tag ys))
 
-theorem closure_sound {m y : ℕ} {pD pM : List (ℕ × ℕ)} {G : List (List ℕ)} (T : BT)
+theorem closure_sound {m y : ℕ} {pD pM : List (ℕ × ℕ)} {G : List (List ℕ)} (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)))
     (hp : prsOK m y pD pM = true) (hG : symOK m y G = true)
-    (hT : ∀ x, T.mem x = true → ∃ h, stepOK m y pD pM G T x h = true) :
-    ∀ t ws, NatRun m y t ws → T.mem (t :: isort ws) = false := by
+    (hT : ∀ x, tmem T x = true → ∃ h, stepOK m y pD pM G T x h = true) :
+    ∀ t ws, NatRun m y t ws → tmem T (t :: isort ws) = false := by
   intro t
   induction t with
   | zero =>
     intro ws _
-    cases hm : T.mem (0 :: isort ws)
+    cases hm : tmem T (0 :: isort ws)
     · rfl
     · obtain ⟨h, hs⟩ := hT _ hm
       simp [stepOK] at hs
   | succ t ih =>
     intro ws hw
-    cases hm : T.mem ((t + 1) :: isort ws)
+    cases hm : tmem T ((t + 1) :: isort ws)
     · rfl
     · obtain ⟨h, hs⟩ := hT _ hm
       simp only [stepOK, Bool.not_eq_true'] at hs
       have hperm : (isort ws).Perm ws := List.perm_insertionSort _ _
       have hr : NatRun m y (t + 1) (isort ws) := Run.perm hperm.symm hw
       have hn := next_complete hr t rfl (isort ws) (List.Perm.refl _)
-        (fun tag ys => via y pD pM t ys && !T.mem (t :: isort ys) && !hfind G T t h tag ys)
+        (fun tag ys => via y pD pM t ys && !tmem T (t :: isort ys) && !hfind G T t h tag ys)
         (fun tag ys hys => by simp [via_sound hp hys, ih ys hys, hfind_false hG T t ih h tag hys])
       rw [nextF_eq, hn] at hs; cases hs
 
-def rootOK (y : ℕ) (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BT) (cap : ℕ) (zs : List ℕ) : Bool :=
-  !via y pD pM cap zs || T.mem (cap :: isort zs) || G.any (fun pi => T.mem (cap :: isort (zs.map (actL pi))))
+def rootOK (y : ℕ) (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (cap : ℕ) (zs : List ℕ) : Bool :=
+  !via y pD pM cap zs || tmem T (cap :: isort zs) || G.any (fun pi => tmem T (cap :: isort (zs.map (actL pi))))
 
-theorem cert_core {m y : ℕ} {xs : List ℕ} {pD pM : List (ℕ × ℕ)} {G : List (List ℕ)} {T : BT} {cap : ℕ}
+theorem cert_core {m y : ℕ} {xs : List ℕ} {pD pM : List (ℕ × ℕ)} {G : List (List ℕ)} {T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))} {cap : ℕ}
     (hp : prsOK m y pD pM = true) (hG : symOK m y G = true)
-    (hT : ∀ x, T.mem x = true → ∃ h, stepOK m y pD pM G T x h = true)
+    (hT : ∀ x, tmem T x = true → ∃ h, stepOK m y pD pM G T x h = true)
     (hi : xs.sublists.all (rootOK y pD pM G T cap) = true)
     {s' : ℕ} (hs' : s' ≤ cap) {ws : List ℕ} (hsub : ws.Sublist xs) (hr : NatRun m y s' ws) : False := by
   have hmem := List.all_eq_true.1 hi _ (List.mem_sublists.2 hsub)
@@ -1394,7 +1392,7 @@ theorem cert_core {m y : ℕ} {xs : List ℕ} {pD pM : List (ℕ × ℕ)} {G : L
     have hcap : NatRun m y cap (a :: r) := extend_run hr hs'
     have hd := via_sound hp hcap
     have hc := closure_sound T hp hG hT cap (a :: r) hcap
-    have hg : (G.any fun pi => T.mem (cap :: isort ((a :: r).map (actL pi)))) = false := by
+    have hg : (G.any fun pi => tmem T (cap :: isort ((a :: r).map (actL pi)))) = false := by
       rw [List.any_eq_false]
       intro pi hpi
       obtain ⟨hm, hy⟩ := symOK_mem hG hpi
@@ -1405,7 +1403,7 @@ theorem cert_core {m y : ℕ} {xs : List ℕ} {pD pM : List (ℕ × ℕ)} {G : L
     simp at hmem
 
 theorem lb_cert {n : ℕ} (f : BFn n) (l : List ℕ) (m y : ℕ) (xs : List ℕ)
-    (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BT) (cap lb : ℕ)
+    (pD pM : List (ℕ × ℕ)) (G : List (List ℕ)) (T : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (cap lb : ℕ)
     (hlb : cap + 1 = lb)
     (hm : m = 2 ^ l.length - 1)
     (hy : encL f l = y)
@@ -1413,7 +1411,7 @@ theorem lb_cert {n : ℕ} (f : BFn n) (l : List ℕ) (m y : ℕ) (xs : List ℕ)
       (fun a => encL a l) = xs)
     (hnc : ∃ a b : Fin n → Bool, f a ≠ f b)
     (hp : prsOK m y pD pM = true) (hG : symOK m y G = true)
-    (hT : ∀ x, T.mem x = true → ∃ h, stepOK m y pD pM G T x h = true)
+    (hT : ∀ x, tmem T x = true → ∃ h, stepOK m y pD pM G T x h = true)
     (hi : xs.sublists.all (rootOK y pD pM G T cap) = true) :
     ∀ s, HasCircuitSize n f s → lb ≤ s := by
   intro s h
@@ -1452,34 +1450,34 @@ noncomputable def unP : ℕ → ℕ → List ℕ → List ℕ
   | f + 1, c, a => bif Nat.ble c 1 then a else unP f (Nat.shiftRight c 64) (Nat.land c 18446744073709551615 :: a)
 noncomputable def up (c : ℕ) : List ℕ := unP 20 c []
 noncomputable def sk (s : ℕ) : ℕ := (dk 1 s 1 0).headD 0
-noncomputable def ns (l : BT) (s : ℕ) (h : List (ℕ × ℕ)) (r : BT) : BT := BT.nd l (sk s) (up (sk s)) h r
-noncomputable def bld0 : ℕ → ℕ → List ℕ → BT × List ℕ
-  | 0, _, l => (BT.lf, l)
-  | _ + 1, 0, l => (BT.lf, l)
+noncomputable def ns (l : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) (s : ℕ) (h : List (ℕ × ℕ)) (r : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ))) : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := BinaryTree.node (sk s, up (sk s), h) l r
+noncomputable def bld0 : ℕ → ℕ → List ℕ → BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) × List ℕ
+  | 0, _, l => (BinaryTree.nil, l)
+  | _ + 1, 0, l => (BinaryTree.nil, l)
   | d + 1, n + 1, l => match bld0 d (Nat.div n 2) l with
     | (L, c :: r) => match bld0 d (Nat.sub n (Nat.div n 2)) r with
-      | (R, r2) => (BT.nd L c (up c) [] R, r2)
+      | (R, r2) => (BinaryTree.node (c, up c, []) L R, r2)
     | (L, []) => (L, [])
-noncomputable def bq (n s : ℕ) : BT := (bld0 12 n (dk n s 1 0)).1
-noncomputable def U_0 : BT := (ns (ns (bq 32 0xaa7b421f41a185371b41a7372f1441a1522f32a151211341a6512f1241a1613710418b522f328b51210f4185372f0d417e5751327e5130327e522380147f147e147c51237e3b2f32512f16084180512f0140a17b6531aa7b6431805751317e52228051303180522280137d5122803b2f3184512a317c372031512f150040) 0x85372f200150 [] (bq 32 0xa714a28523a77c237e7a2385147e68237e5223805137327e51342f41a18b512c417e51372a41a185372941a18b512741a18723a185372641a1905132a17b422541a18b512441a18b512241b614a18b5132a18b3b21419c8b23a714a18523aa8123aa7e2385147e5123854c23aa4423aa4237200150)) 0xa786372f0150 [] (ns (bq 32 0xa18b5b32a18b585141a18b6a3f41a1986a32aa9a6832a18b6332a7855732a16523aa64513741a18b523041a18b5e32a7855432a1149c8b5232a68f23a68e23b5149414938423aa14a1148b8023b814807e513280514c329c8b49327e514332a18b3a32aaa13932a79723aa96239f8b372f0150) 0xa18b57520150 [] (bq 25 0xa18b575142a18b513042a18b5233a18e24a615a1159c8b24a18524aa15a1158b7e51337e514c33a18b3b337e51372f42a18b512542aa15a18b511f42a1512f13428b512f0f08517e51372f0751a18b512f0651a18b5232a785372f41a18b5121417e512f080250)))
-noncomputable def U_1 : BT := (ns (bq 32 0xa13b372f42a151372542aa15a151371f42a1512f191351a151372f1251aaa1372f1151a18b6c3742a185372f10518b575137428b51373142a68b248b7b248b545133ac8b248b7b248f158b1585157e51248b48248b3b372f428b513725428b51371f428b512f194251372f130f51a18b512f0e51aa8b372f0d51a78b372f428b51371f0c51a18b372f0b51a18b372f0a0260) 0xa148372f130260 [] (ns (bq 32 0x85157e51372f1f51a18b51371e51a18b514c1d51a18b48371c51aaa18b3742a18b512f1b51a18b512f1a51a18b7633a18b575142a18b7b4c42a18b6033a18b5133a18b4833a18b3b2f42a18b512542aa15a18b511f1951a18b512f1851a18b5133a18b372f1751a15124514c372f1651a151372f1451a157513742a6a124a17b24a1545133aaa724aca124a17b24a151372f130260) 0xa18b3b371f0260 [] (bq 18 0xaaa724aca18b33aa15a18b7b33aa15a18b6833aa9a24aa9224b615ad15aa15a1159c8b5133aa15a18b4833aa514433aa514233aa8b3b371f0260)))
-noncomputable def U_2 : BT := (ns (bq 32 0xa18b545142a18b513f42aca18b33a18b7b33a18b6a33a19824a19224a18b5133a18b4833a1514433a1514233a18b3b372551a18b51372351aa15a6a18b5142aa15a18b514c42a18b513742a18b512f2151aaa724aaa18b33aa15a18b5133aa8b4c3742aa8b372f2051afaa24a6a18b33aa15a18b7b33aa15a18b545142aa8b513d1f0260) 0xa18b7b51250260 [] (ns (bq 32 0xa18524a17e4833a78b4633aaa74433aaa74233a18b41337e513e33a18b3c33a18b24a18524a17e247e4c3b3742a18b5133a18b3b3642a18b7b337e51373542a18b51342f51aaa18b5142a18b514c42a18b51372e51a18b51372d51a18b51372b51a18b51372a51aaa18b33a18b51372951a18b51372851ac15aaa18b33a18b51372651af15a6a124a1928b51250260) 0xa18b48372f0260 [] (bq 18 0xa17024a16e248b69248b6724a16224a161247e535133a18b5033a18b4f33a78b4e33aaa124a18b4d33a785247e7b247f157e157c514c33a18b49372f0260)))
-noncomputable def U_3 : BT := (ns (bq 32 0xa18b5233a19924a19824a19724aa9524a18f24a18e24a18d24a18c24a415a315a215a1159e15958b24a18a24a18924a18724a18624a715a18524aa158b8324a18224a18124a17f24b615b515a715a1159415937e51372f0260) 0xa18b60372f0260 [] (ns (bq 32 0xaca19233aaa19133af15ae15aaa724aaa224b115b015ac15aba124a19d24a79c8b33aca18733aaa724b415ac15a7a124a78b8533aaa78133aaa77e33a18b24a18524a17e7b33a18b7a33a18b7833a18b7733a18b7333a17b6e33a18b6b33a18b6a33aa15a18b68372f0260) 0xaaa792372f0260 [] (bq 18 0x7e54514c42a18b514b42aaa18b33a18b514942a18b7333a18b544842a18b514742a18b514542aaa17b4442aaa17b4242a18b513d42a6a18b33a18b7b33a18b543b42aaa18b33a18b513842aaa79b33aaa199372f0260)))
-noncomputable def U_4 : BT := (ns (bq 32 0xa6a124a1888533aaa124a18b8433a6a17f33a6a124a1847e33a18b7b33a18b7933a18b7533a18b7433a18b7333a18b7233a18b7133a18b6f33a17b6e33a18b6033a18b5d33a18b5533a18b24a18524a17e5433a18b525142a18b545042a18b7b4e42aaa88b339c8b7b33a18b7333a18b5233a58b24aa158b84514c2f0260) 0xafa185512f0260 [] (ns (bq 32 0xa18b565142a18b6b33a18b6a33aa15a18b6833a18b60338b69248b6724a16224a161247e57514c42a18b6c33a18b574842a18b573b3751a18b51373151a18b51373051aaa18b6042aaa724aca18b33a18b7b5442a18b7b5342aaa18b5242aaa19033b915b6a624b815b215a815a615a5a124a1a08b33aaa188512f0260) 0xa17e5751370260 [] (bq 17 0x8b51372f0f51a18b512f080360a6a18b33a18b7b33a18b755742a18b57545151aaa724aca18b33a18b7b5742a18b6633a18b5f33aa15a18b5c33a18b5a33a18b5933a18b24a1855751370260)))
-noncomputable def U_5 : BT := (ns (bq 32 0xaaa125a18b5134a1514c372f1361aaa18b34a18b51372f1061aa16a18b51348b514c372f0f61a18b51372f0c61aaa18b5143a18b514c43a18b51372f0861a18b51372f0761a18b51372f050370a18b51372f0460a18b57513751a6a18b33a18b7b33a18b545142aaa724aca18b33a18b7b33a18b24a18524a17e51337e514c33a18b4833a18b3b372f51a18b51372551aa15a18b51371f51a18b512f190360) 0xa18b51372f190370 [] (bq 25 0xaaa125a18b514243a18b514043a18b513e43aaa18b34a18b5134a18b4c3b43a18b51373752a18b51373552a18b51373352a18b51373252a18b51372f2f61aaa18b5143a18b514c3752a18b51372f2561aaa18b5143aa16a18b514c3752aa16a18b51372f1f61a18b514c3752a18b51372f1c61a18b514c3752aaa18b5143a18b514c2f190370))
-noncomputable def U_6 : BT := (ns (bq 32 0xa19425a19225a18b8b34aaa125a18b8534aaa125a18b7e34a18b7b34a18b7634a18b6d34a18b6c34a18b5734a18b5434a18b5334a18b515143a18b514e43aaa725aca18b34a18b7b34a616a1169c8b25a18525aa16a1168b7e514c43a18b514a43aaa18b34a18b5134a18b4c4843a18b514643aaa15144372f0370) 0xa19b8b51372f0370 [] (bq 25 0xa1928b34a18b7b34a18b54514c52b416acaa25aaa7a18b43aaa18b7b43aaa19b34aaa19234aaa725b916b716b616b516b416b316af16ae16ac16aa16a916a716a616a1a125a19c8b51372f0370))
-noncomputable def U_7 : BT := (bq 15 0xaaa18b514c53aaa18b5143a18b514c372f0470aaa18b575152a18b6d34a18b6c34a18b57514c3761afaa25aaa6a134aaa1928b43aaa18b7b43aaa18b545152aaa18b7b43aaa625afa18b514c2f0370)
-
-noncomputable def T_cert : BT := (ns (ns (ns U_0 0xa18b512f090260 [] U_1) 0xa18b513d1f0260 [] (ns U_2 0xa17c51372f0260 [] U_3)) 0x847e514c2f0260 [] (ns (ns U_4 0xa151372f130360 [] U_5) 0xa18b5144372f0370 [] (ns U_6 0xa6a18b514c2f0370 [] U_7)))
+noncomputable def bq (n s : ℕ) : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (bld0 12 n (dk n s 1 0)).1
+noncomputable def U_0 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (ns (bq 32 0xaa7b421f41a185371b41a7372f1441a1522f32a151211341a6512f1241a1613710418b522f328b51210f4185372f0d417e5751327e5130327e522380147f147e147c51237e3b2f32512f16084180512f0140a17b6531aa7b6431805751317e52228051303180522280137d5122803b2f3184512a317c372031512f150040) 0x85372f200150 [] (bq 32 0xa714a28523a77c237e7a2385147e68237e5223805137327e51342f41a18b512c417e51372a41a185372941a18b512741a18723a185372641a1905132a17b422541a18b512441a18b512241b614a18b5132a18b3b21419c8b23a714a18523aa8123aa7e2385147e5123854c23aa4423aa4237200150)) 0xa786372f0150 [] (ns (bq 32 0xa18b5b32a18b585141a18b6a3f41a1986a32aa9a6832a18b6332a7855732a16523aa64513741a18b523041a18b5e32a7855432a1149c8b5232a68f23a68e23b5149414938423aa14a1148b8023b814807e513280514c329c8b49327e514332a18b3a32aaa13932a79723aa96239f8b372f0150) 0xa18b57520150 [] (bq 25 0xa18b575142a18b513042a18b5233a18e24a615a1159c8b24a18524aa15a1158b7e51337e514c33a18b3b337e51372f42a18b512542aa15a18b511f42a1512f13428b512f0f08517e51372f0751a18b512f0651a18b5232a785372f41a18b5121417e512f080250)))
+noncomputable def U_1 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xa13b372f42a151372542aa15a151371f42a1512f191351a151372f1251aaa1372f1151a18b6c3742a185372f10518b575137428b51373142a68b248b7b248b545133ac8b248b7b248f158b1585157e51248b48248b3b372f428b513725428b51371f428b512f194251372f130f51a18b512f0e51aa8b372f0d51a78b372f428b51371f0c51a18b372f0b51a18b372f0a0260) 0xa148372f130260 [] (ns (bq 32 0x85157e51372f1f51a18b51371e51a18b514c1d51a18b48371c51aaa18b3742a18b512f1b51a18b512f1a51a18b7633a18b575142a18b7b4c42a18b6033a18b5133a18b4833a18b3b2f42a18b512542aa15a18b511f1951a18b512f1851a18b5133a18b372f1751a15124514c372f1651a151372f1451a157513742a6a124a17b24a1545133aaa724aca124a17b24a151372f130260) 0xa18b3b371f0260 [] (bq 18 0xaaa724aca18b33aa15a18b7b33aa15a18b6833aa9a24aa9224b615ad15aa15a1159c8b5133aa15a18b4833aa514433aa514233aa8b3b371f0260)))
+noncomputable def U_2 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xa18b545142a18b513f42aca18b33a18b7b33a18b6a33a19824a19224a18b5133a18b4833a1514433a1514233a18b3b372551a18b51372351aa15a6a18b5142aa15a18b514c42a18b513742a18b512f2151aaa724aaa18b33aa15a18b5133aa8b4c3742aa8b372f2051afaa24a6a18b33aa15a18b7b33aa15a18b545142aa8b513d1f0260) 0xa18b7b51250260 [] (ns (bq 32 0xa18524a17e4833a78b4633aaa74433aaa74233a18b41337e513e33a18b3c33a18b24a18524a17e247e4c3b3742a18b5133a18b3b3642a18b7b337e51373542a18b51342f51aaa18b5142a18b514c42a18b51372e51a18b51372d51a18b51372b51a18b51372a51aaa18b33a18b51372951a18b51372851ac15aaa18b33a18b51372651af15a6a124a1928b51250260) 0xa18b48372f0260 [] (bq 18 0xa17024a16e248b69248b6724a16224a161247e535133a18b5033a18b4f33a78b4e33aaa124a18b4d33a785247e7b247f157e157c514c33a18b49372f0260)))
+noncomputable def U_3 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xa18b5233a19924a19824a19724aa9524a18f24a18e24a18d24a18c24a415a315a215a1159e15958b24a18a24a18924a18724a18624a715a18524aa158b8324a18224a18124a17f24b615b515a715a1159415937e51372f0260) 0xa18b60372f0260 [] (ns (bq 32 0xaca19233aaa19133af15ae15aaa724aaa224b115b015ac15aba124a19d24a79c8b33aca18733aaa724b415ac15a7a124a78b8533aaa78133aaa77e33a18b24a18524a17e7b33a18b7a33a18b7833a18b7733a18b7333a17b6e33a18b6b33a18b6a33aa15a18b68372f0260) 0xaaa792372f0260 [] (bq 18 0x7e54514c42a18b514b42aaa18b33a18b514942a18b7333a18b544842a18b514742a18b514542aaa17b4442aaa17b4242a18b513d42a6a18b33a18b7b33a18b543b42aaa18b33a18b513842aaa79b33aaa199372f0260)))
+noncomputable def U_4 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xa6a124a1888533aaa124a18b8433a6a17f33a6a124a1847e33a18b7b33a18b7933a18b7533a18b7433a18b7333a18b7233a18b7133a18b6f33a17b6e33a18b6033a18b5d33a18b5533a18b24a18524a17e5433a18b525142a18b545042a18b7b4e42aaa88b339c8b7b33a18b7333a18b5233a58b24aa158b84514c2f0260) 0xafa185512f0260 [] (ns (bq 32 0xa18b565142a18b6b33a18b6a33aa15a18b6833a18b60338b69248b6724a16224a161247e57514c42a18b6c33a18b574842a18b573b3751a18b51373151a18b51373051aaa18b6042aaa724aca18b33a18b7b5442a18b7b5342aaa18b5242aaa19033b915b6a624b815b215a815a615a5a124a1a08b33aaa188512f0260) 0xa17e5751370260 [] (bq 17 0x8b51372f0f51a18b512f080360a6a18b33a18b7b33a18b755742a18b57545151aaa724aca18b33a18b7b5742a18b6633a18b5f33aa15a18b5c33a18b5a33a18b5933a18b24a1855751370260)))
+noncomputable def U_5 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xaaa125a18b5134a1514c372f1361aaa18b34a18b51372f1061aa16a18b51348b514c372f0f61a18b51372f0c61aaa18b5143a18b514c43a18b51372f0861a18b51372f0761a18b51372f050370a18b51372f0460a18b57513751a6a18b33a18b7b33a18b545142aaa724aca18b33a18b7b33a18b24a18524a17e51337e514c33a18b4833a18b3b372f51a18b51372551aa15a18b51371f51a18b512f190360) 0xa18b51372f190370 [] (bq 25 0xaaa125a18b514243a18b514043a18b513e43aaa18b34a18b5134a18b4c3b43a18b51373752a18b51373552a18b51373352a18b51373252a18b51372f2f61aaa18b5143a18b514c3752a18b51372f2561aaa18b5143aa16a18b514c3752aa16a18b51372f1f61a18b514c3752a18b51372f1c61a18b514c3752aaa18b5143a18b514c2f190370))
+noncomputable def U_6 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (bq 32 0xa19425a19225a18b8b34aaa125a18b8534aaa125a18b7e34a18b7b34a18b7634a18b6d34a18b6c34a18b5734a18b5434a18b5334a18b515143a18b514e43aaa725aca18b34a18b7b34a616a1169c8b25a18525aa16a1168b7e514c43a18b514a43aaa18b34a18b5134a18b4c4843a18b514643aaa15144372f0370) 0xa19b8b51372f0370 [] (bq 25 0xa1928b34a18b7b34a18b54514c52b416acaa25aaa7a18b43aaa18b7b43aaa19b34aaa19234aaa725b916b716b616b516b416b316af16ae16ac16aa16a916a716a616a1a125a19c8b51372f0370))
+noncomputable def U_7 : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (bq 15 0xaaa18b514c53aaa18b5143a18b514c372f0470aaa18b575152a18b6d34a18b6c34a18b57514c3761afaa25aaa6a134aaa1928b43aaa18b7b43aaa18b545152aaa18b7b43aaa625afa18b514c2f0370)
+-- the closed set of failing search states (597 states): 8 chunks of leaf blocks of 32
+noncomputable def T_cert : BinaryTree (ℕ × List ℕ × List (ℕ × ℕ)) := (ns (ns (ns U_0 0xa18b512f090260 [] U_1) 0xa18b513d1f0260 [] (ns U_2 0xa17c51372f0260 [] U_3)) 0x847e514c2f0260 [] (ns (ns U_4 0xa151372f130360 [] U_5) 0xa18b5144372f0370 [] (ns U_6 0xa6a18b514c2f0370 [] U_7)))
 noncomputable def P_ (k : List ℕ) (h : List (ℕ × ℕ)) : Bool := stepOK M_ Y_ PD_ PM_ G_ T_cert k h
-theorem c_0 : U_0.allB P_ = true := by decide +kernel
-theorem c_1 : U_1.allB P_ = true := by decide +kernel
-theorem c_2 : U_2.allB P_ = true := by decide +kernel
-theorem c_3 : U_3.allB P_ = true := by decide +kernel
-theorem c_4 : U_4.allB P_ = true := by decide +kernel
-theorem c_5 : U_5.allB P_ = true := by decide +kernel
-theorem c_6 : U_6.allB P_ = true := by decide +kernel
-theorem c_7 : U_7.allB P_ = true := by decide +kernel
+theorem c_0 : tallB P_ U_0 = true := by decide +kernel
+theorem c_1 : tallB P_ U_1 = true := by decide +kernel
+theorem c_2 : tallB P_ U_2 = true := by decide +kernel
+theorem c_3 : tallB P_ U_3 = true := by decide +kernel
+theorem c_4 : tallB P_ U_4 = true := by decide +kernel
+theorem c_5 : tallB P_ U_5 = true := by decide +kernel
+theorem c_6 : tallB P_ U_6 = true := by decide +kernel
+theorem c_7 : tallB P_ U_7 = true := by decide +kernel
 theorem s_0 : P_ (up (sk 0xa18b512f090260)) [] = true := by decide +kernel
 theorem s_1 : P_ (up (sk 0xa18b513d1f0260)) [] = true := by decide +kernel
 theorem s_2 : P_ (up (sk 0xa17c51372f0260)) [] = true := by decide +kernel
@@ -1489,8 +1487,8 @@ theorem s_5 : P_ (up (sk 0xa18b5144372f0370)) [] = true := by decide +kernel
 theorem s_6 : P_ (up (sk 0xa6a18b514c2f0370)) [] = true := by decide +kernel
 
 set_option maxRecDepth 100000 in
-theorem hA_cert : T_cert.allB P_ = true := (allB_nd (allB_nd (allB_nd c_0 s_0 c_1) s_1 (allB_nd c_2 s_2 c_3)) s_3 (allB_nd (allB_nd c_4 s_4 c_5) s_5 (allB_nd c_6 s_6 c_7)))
-theorem hT_cert : ∀ x, T_cert.mem x = true → ∃ h, (stepOK M_ Y_ PD_ PM_ G_ T_cert) x h = true :=
+theorem hA_cert : tallB P_ T_cert = true := (allB_nd (allB_nd (allB_nd c_0 s_0 c_1) s_1 (allB_nd c_2 s_2 c_3)) s_3 (allB_nd (allB_nd c_4 s_4 c_5) s_5 (allB_nd c_6 s_6 c_7)))
+theorem hT_cert : ∀ x, tmem T_cert x = true → ∃ h, (stepOK M_ Y_ PD_ PM_ G_ T_cert) x h = true :=
   cover_allB T_cert hA_cert
 
 set_option maxRecDepth 100000 in
