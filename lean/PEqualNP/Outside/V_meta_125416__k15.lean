@@ -307,10 +307,6 @@ def listLex : List ℕ → List ℕ → Prop
   | a :: xs, b :: ys => a < b ∨ (a = b ∧ listLex xs ys)
   | _, _ => False
 
-lemma listLex_irrefl : ∀ xs, ¬ listLex xs xs
-  | [] => id
-  | _ :: xs => fun h => by rcases h with hlt | ⟨_, htl⟩; exact Nat.lt_irrefl _ hlt; exact listLex_irrefl xs htl
-
 lemma listLex_append_left (pfx : List ℕ) {xs ys : List ℕ} (h : listLex xs ys) :
     listLex (pfx ++ xs) (pfx ++ ys) := by
   induction pfx with
@@ -494,10 +490,6 @@ theorem all_next {β : Type} (L : List β) (f : β → Bool) (s c : ℕ)
   have h2' : ((L.drop s).drop c).all f = true := by rwa [List.drop_drop]
   rw [← List.take_append_drop c (L.drop s), List.all_append, h1, h2']; rfl
 
-theorem all_map_eq {α β : Type} (L : List α) (g : α → β) (f : β → Bool)
-    (h : (L.map g).all f = true) : L.all (fun x => f (g x)) = true := by
-  simpa [List.all_map] using h
-
 theorem ball_nil {α : Type} {P : α → Prop} : ∀ x ∈ ([] : List α), P x := fun _ h => nomatch h
 
 theorem ball_cons {α : Type} {P : α → Prop} {a : α} {l : List α} (ha : P a) (hl : ∀ x ∈ l, P x) :
@@ -558,14 +550,6 @@ lemma laneVal_zero (x : ℕ) : laneVal x 0 = x % 64 := by rw [laneVal_eq]; simp
 
 lemma laneVal_succ (x l : ℕ) : laneVal x (l + 1) = laneVal (x / 64) l := by
   rw [laneVal_eq, laneVal_eq, Nat.div_div_eq_div_mul, Nat.pow_succ, Nat.mul_comm]
-
-lemma laneVal_lt64 (x l : ℕ) : laneVal x l < 64 := by
-  rw [laneVal_eq]; exact Nat.mod_lt _ (by decide)
-
-lemma laneVal_eq_zero_of_lt {x L l : ℕ} (hx : x < 64 ^ L) (hl : L ≤ l) : laneVal x l = 0 := by
-  rw [laneVal_eq]
-  have hle : 64 ^ L ≤ 64 ^ l := Nat.pow_le_pow_right (by decide) hl
-  rw [Nat.div_eq_of_lt (lt_of_lt_of_le hx hle)]
 
 lemma laneVal_land (x y l : ℕ) : laneVal (x &&& y) l = laneVal x l &&& laneVal y l := by
   unfold laneVal
@@ -650,24 +634,6 @@ def packedGuard : ℕ → ℕ
 def packedBInit (K : ℕ) : List (ℕ × ℕ) → ℕ
   | [] => 0
   | (_, lb) :: rest => (32 + K - lb) + 64 * packedBInit K rest
-
-lemma packedGuard_lt (L : ℕ) : packedGuard L < 64 ^ L := by
-  induction L with
-  | zero => decide
-  | succ L ih =>
-    unfold packedGuard; rw [Nat.pow_succ, Nat.mul_comm]; omega
-
-lemma laneVal_packedGuard (L l : ℕ) (hl : l < L) : laneVal (packedGuard L) l = 32 := by
-  induction L generalizing l with
-  | zero => omega
-  | succ L ih =>
-    unfold packedGuard
-    cases l with
-    | zero => rw [laneVal_zero]; omega
-    | succ l =>
-      rw [laneVal_succ]
-      have hdiv : (32 + 64 * packedGuard L) / 64 = packedGuard L := by omega
-      rw [hdiv]; exact ih l (Nat.lt_of_succ_lt_succ hl)
 
 lemma laneVal_guard_iff : ∀ (L x : ℕ), x < 64 ^ L →
     (x &&& packedGuard L = packedGuard L ↔ ∀ l < L, 32 ≤ laneVal x l) := by
@@ -806,7 +772,6 @@ lemma restrict_xor {M M' : ℕ} (hsub : M' &&& M = M') (a : ℕ) : (M ^^^ a) &&&
   simp only [Nat.testBit_land, Nat.testBit_xor] at hm ⊢
   revert hm; cases M'.testBit r <;> cases M.testBit r <;> cases a.testBit r <;> simp
 
-lemma land_self_of_sub {M x : ℕ} (h : x &&& M = x) : x &&& M = x := h
 lemma lor_M_of_sub {M x : ℕ} (h : x &&& M = x) : x ||| M = M := by
   apply Nat.eq_of_testBit_eq; intro r
   have hm := congrArg (fun n => n.testBit r) h
@@ -1370,6 +1335,39 @@ def callChk (m60 : ℕ) (chkT chkS : Bool) (next : ℕ → ℕ → List W → Bo
     (Bool.rec (motive := fun _ => Bool) false (next ls z c) (Nat.beq (ncuts false c) m60))
     chkT
 
+def bTail (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ → List W → Bool)
+    (a b : W) (sa sb baseZ pz0 tt : ℕ) (w : W) (r : List W) : Bool :=
+  orB
+    (Bool.rec (motive := fun _ => Bool) false
+      (Bool.rec (motive := fun _ => Bool) false
+        (callChk m60 false (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) next tt pz0 (w :: r))
+        (Nat.beq baseZ m60))
+      (Nat.ble (Nat.sub sz 1) maxNext))
+  (orB
+    (Bool.rec (motive := fun _ => Bool) false
+      (st (Nat.sub pz0 a.c) fun pza =>
+        Bool.rec (motive := fun _ => Bool) false
+          (Bool.rec (motive := fun _ => Bool) false
+            (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pza (w :: a :: r))
+            (Nat.beq (Nat.lor baseZ sa) m60))
+          (Nat.beq (Nat.land pza guard) guard))
+      (Nat.ble sz maxNext))
+  (orB
+    (Bool.rec (motive := fun _ => Bool) false
+      (st (Nat.sub pz0 b.c) fun pzb =>
+        Bool.rec (motive := fun _ => Bool) false
+          (Bool.rec (motive := fun _ => Bool) false
+            (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pzb (w :: b :: r))
+            (Nat.beq (Nat.lor baseZ sb) m60))
+          (Nat.beq (Nat.land pzb guard) guard))
+      (Nat.ble sz maxNext))
+    (Bool.rec (motive := fun _ => Bool) false
+      (st (Nat.sub (Nat.sub pz0 a.c) b.c) fun pzab =>
+        Bool.rec (motive := fun _ => Bool) false
+          (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ (Nat.succ sz)) maxNext) d) next tt pzab (w :: a :: b :: r))
+          (Nat.beq (Nat.land pzab guard) guard))
+      (Nat.ble (Nat.succ sz) maxNext))))
+
 def bOneG (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ → List W → Bool)
     (a b : W) (sa sb pmCut : ℕ) (pre mid post : List W) (isOr : Bool) (tt x y zc pz0 : ℕ) : Bool :=
   (st (Bool.rec (motive := fun _ => ℕ) (Nat.land a.lo b.lo) (Nat.lor a.lo b.lo) isOr) fun zlo =>
@@ -1378,36 +1376,7 @@ def bOneG (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ �
    st (Nat.land zlo zs1) fun zs0 =>
    st (Nat.lor (Nat.lor pmCut (ncuts d post)) (Bool.rec (motive := fun _ => ℕ) zs0 zs1 d)) fun baseZ =>
     revK mid post fun m => revK pre m fun r =>
-      orB
-        (Bool.rec (motive := fun _ => Bool) false
-          (Bool.rec (motive := fun _ => Bool) false
-            (callChk m60 false (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) next tt pz0 (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨zs1, x⟩, ⟨y, zc⟩⟩⟩ :: r))
-            (Nat.beq baseZ m60))
-          (Nat.ble (Nat.sub sz 1) maxNext))
-      (orB
-        (Bool.rec (motive := fun _ => Bool) false
-          (st (Nat.sub pz0 a.c) fun pza =>
-            Bool.rec (motive := fun _ => Bool) false
-              (Bool.rec (motive := fun _ => Bool) false
-                (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pza (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨zs1, x⟩, ⟨y, zc⟩⟩⟩ :: a :: r))
-                (Nat.beq (Nat.lor baseZ sa) m60))
-              (Nat.beq (Nat.land pza guard) guard))
-          (Nat.ble sz maxNext))
-      (orB
-        (Bool.rec (motive := fun _ => Bool) false
-          (st (Nat.sub pz0 b.c) fun pzb =>
-            Bool.rec (motive := fun _ => Bool) false
-              (Bool.rec (motive := fun _ => Bool) false
-                (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pzb (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨zs1, x⟩, ⟨y, zc⟩⟩⟩ :: b :: r))
-                (Nat.beq (Nat.lor baseZ sb) m60))
-              (Nat.beq (Nat.land pzb guard) guard))
-          (Nat.ble sz maxNext))
-        (Bool.rec (motive := fun _ => Bool) false
-          (st (Nat.sub (Nat.sub pz0 a.c) b.c) fun pzab =>
-            Bool.rec (motive := fun _ => Bool) false
-              (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ (Nat.succ sz)) maxNext) d) next tt pzab (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨zs1, x⟩, ⟨y, zc⟩⟩⟩ :: a :: b :: r))
-              (Nat.beq (Nat.land pzab guard) guard))
-          (Nat.ble (Nat.succ sz) maxNext)))))
+      bTail m60 guard d maxNext sz next a b sa sb baseZ pz0 tt (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨zs1, x⟩, ⟨y, zc⟩⟩⟩) r)
 
 def bOneL (cell m60 guard : ℕ) (d : Bool) (maxNext sz pz : ℕ) (next : ℕ → ℕ → List W → Bool) (ws : List W)
     (a b : W) (sa sb pmCut : ℕ) (pre mid post : List W) (isOr : Bool) (tt : ℕ) : Bool :=
@@ -1449,6 +1418,21 @@ def bOuter (cell m60 guard : ℕ) (d : Bool) (maxNext sz ls pz : ℕ) (next : �
           (bInner cell m60 guard d maxNext sz ls pz next ws a sa pre rest [] preCut))
     rem pre preCut
 
+def uTail (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ → List W → Bool)
+    (a : W) (baseZ pz0 tt : ℕ) (w : W) (r : List W) : Bool :=
+  orB
+    (Bool.rec (motive := fun _ => Bool) false
+      (Bool.rec (motive := fun _ => Bool) false
+        (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pz0 (w :: r))
+        (Nat.beq baseZ m60))
+      (Nat.ble sz maxNext))
+    (Bool.rec (motive := fun _ => Bool) false
+      (st (Nat.sub pz0 a.c) fun pza =>
+        Bool.rec (motive := fun _ => Bool) false
+          (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ (Nat.succ sz)) maxNext) d) next tt pza (w :: a :: r))
+          (Nat.beq (Nat.land pza guard) guard))
+      (Nat.ble (Nat.succ sz) maxNext))
+
 def uOneG (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ → List W → Bool)
     (a : W) (preCut : ℕ) (pre post : List W) (tt pz0 : ℕ) : Bool :=
   (st (Nat.xor m60 a.lo) fun zlo =>
@@ -1456,18 +1440,7 @@ def uOneG (m60 guard : ℕ) (d : Bool) (maxNext sz : ℕ) (next : ℕ → ℕ �
    st (Nat.land a.hi a.s1) fun zs0 =>
    st (Nat.lor (Nat.lor preCut (ncuts d post)) (Bool.rec (motive := fun _ => ℕ) zs0 a.s1 d)) fun baseZ =>
     revK pre post fun r =>
-      orB
-        (Bool.rec (motive := fun _ => Bool) false
-          (Bool.rec (motive := fun _ => Bool) false
-            (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq sz maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) next tt pz0 (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨a.s1, a.b⟩, ⟨a.a, a.c⟩⟩⟩ :: r))
-            (Nat.beq baseZ m60))
-          (Nat.ble sz maxNext))
-        (Bool.rec (motive := fun _ => Bool) false
-          (st (Nat.sub pz0 a.c) fun pza =>
-            Bool.rec (motive := fun _ => Bool) false
-              (callChk m60 (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ sz) maxNext) d) (Bool.rec (motive := fun _ => Bool) false (Nat.beq (Nat.succ (Nat.succ sz)) maxNext) d) next tt pza (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨a.s1, a.b⟩, ⟨a.a, a.c⟩⟩⟩ :: a :: r))
-              (Nat.beq (Nat.land pza guard) guard))
-          (Nat.ble (Nat.succ sz) maxNext)))
+      uTail m60 guard d maxNext sz next a baseZ pz0 tt (⟨⟨⟨tt, zlo⟩, ⟨zhi, zs0⟩⟩, ⟨⟨a.s1, a.b⟩, ⟨a.a, a.c⟩⟩⟩) r)
 
 def uOneL (cell m60 guard : ℕ) (d : Bool) (maxNext sz pz : ℕ) (next : ℕ → ℕ → List W → Bool) (ws : List W)
     (a : W) (preCut : ℕ) (pre post : List W) (tt : ℕ) : Bool :=
@@ -1614,7 +1587,7 @@ theorem bOne_eq (cell m60 guard : ℕ) (d : Bool) (maxNext sz ls pz : ℕ) (next
     bOne cell m60 guard d maxNext sz ls pz next ws a b sa sb pmCut pre mid post isOr =
       (kidsBOne cell m60 guard d maxNext sz ls pz ws a b sa sb pmCut (rOfW pre mid post) post isOr).any
         (fun s => next s.ls s.pz s.ws) := by
-  unfold bOne bOneL bOneG kidsBOne rOfW
+  unfold bOne bOneL bOneG bTail kidsBOne rOfW
   simp only [st_eq, brec, revK_eq, orB_eq, callChk_eq]
   have hd : ∀ (b1 : Bool) (c : Bool), (if b1 = true then c else false) = (b1 && c) := by
     intro b1 c; cases b1 <;> simp
@@ -1682,7 +1655,7 @@ theorem uOne_eq (cell m60 guard : ℕ) (d : Bool) (maxNext sz ls pz : ℕ) (next
     uOne cell m60 guard d maxNext sz ls pz next ws a preCut pre post =
       (kidsUOne cell m60 guard d maxNext sz ls pz ws a preCut (pre.reverse ++ post) post).any
         (fun s => next s.ls s.pz s.ws) := by
-  unfold uOne uOneL uOneG kidsUOne
+  unfold uOne uOneL uOneG uTail kidsUOne
   simp only [st_eq, brec, revK_eq, orB_eq, callChk_eq]
   have hd : ∀ (b1 : Bool) (c : Bool), (if b1 = true then c else false) = (b1 && c) := by
     intro b1 c; cases b1 <;> simp
@@ -3656,28 +3629,6 @@ def dedupNat : List ℕ → List ℕ → List ℕ
   | [], acc => acc.reverse
   | x :: xs, acc => if acc.contains x then dedupNat xs acc else dedupNat xs (x :: acc)
 
-def mkInpw (M target : ℕ) (lanes : List (ℕ × ℕ)) : List W :=
-  let pairs := mkPairs M target (List.range NM)
-  let raw := (INP_ALL.map (fun x => Nat.land x M)).filter (fun y => !Nat.beq y 0 && !Nat.beq y M)
-  (dedupNat raw []).map (mkW pairs lanes)
-
-def checkNode (M target ngoal m60 guard binit K : ℕ) (lanes : List (ℕ × ℕ)) (inpw : List W) : Bool :=
-  let pairs := mkPairs M target (List.range NM)
-  Nat.beq (Nat.land M CELL_FULL) M &&
-  Nat.beq target (Nat.land TARGET_FULL M) && !Nat.beq target 0 && !Nat.beq target M &&
-  Nat.beq ngoal (Nat.xor M target) &&
-  Nat.beq m60 (2 ^ pairs.length - 1) &&
-  Nat.beq guard (packedGuard lanes.length) &&
-  Nat.beq binit (packedBInit K lanes) &&
-  Nat.ble K 15 &&
-  lanes.all (fun p => Nat.beq (Nat.land p.1 M) p.1 &&
-    !Nat.beq (Nat.land TARGET_FULL p.1) 0 && !Nat.beq (Nat.land TARGET_FULL p.1) p.1 &&
-    Nat.ble 1 p.2 && Nat.ble p.2 (16 + K)) &&
-  decide (inpw.map W.tt).Nodup &&
-  inpw.all (checkW M pairs lanes) &&
-  INP_ALL.all (fun x => let y := Nat.land x M; Nat.beq y 0 || Nat.beq y M || (inpw.map W.tt).contains y) &&
-  inpw.all (fun w => (INP_ALL.map (fun x => Nat.land x M)).contains w.tt)
-
 lemma checkW_WWF {M : ℕ} {pairs : List (ℕ × ℕ)} {lanes : List (ℕ × ℕ)} {w : W}
     (h : checkW M pairs lanes w = true) : WWF M pairs lanes w := by
   unfold checkW at h
@@ -4039,8 +3990,6 @@ def maskList : List ℕ → ℕ → List ℕ
 
 def inpA (am : ℕ) : List ℕ := maskList INP_ALL am
 
-theorem subRefuteFrom_all {M k : ℕ} (h : SubRefute M k) : SubRefuteFrom M INP_ALL k := h
-
 theorem subRefute_of_all {M k : ℕ} (h : SubRefuteFrom M INP_ALL k) : SubRefute M k := h
 
 theorem avMA_mono {M : ℕ} {A A' : List ℕ} (h : ∀ a ∈ A, a ∈ A') : avMA M A ⊆ avMA M A' := by
@@ -4071,10 +4020,6 @@ theorem maskList_sub (L : List ℕ) : ∀ (am a : ℕ), a ∈ maskList L am → 
 
 theorem subRefuteFrom_of_full (am : ℕ) {M k : ℕ} (h : SubRefute M k) : SubRefuteFrom M (inpA am) k :=
   subRefuteFrom_mono' (fun a ha => maskList_sub INP_ALL am a ha) h
-
-theorem ball_full (am : ℕ) {lanes : List (ℕ × ℕ)} (h : ∀ p ∈ lanes, SubRefute p.1 (p.2 - 1)) :
-    ∀ p ∈ lanes, SubRefuteFrom p.1 (inpA am) (p.2 - 1) :=
-  fun p hp => subRefuteFrom_of_full am (h p hp)
 
 def RootFree (M : ℕ) (A : List ℕ) (K : ℕ) (req : List ℕ) : Prop :=
   ∀ (zs : List ℕ) (S : Finset ℕ), zs.length ≤ K → S ⊆ avMA M A → (∀ r ∈ req, r &&& M ∈ S) →
@@ -4323,15 +4268,6 @@ theorem transportA (xs : List (ℕ × ℕ)) {M M' k : ℕ} {A A' : List ℕ}
   rw [hM, hT, hA] at hb'
   exact h hb'
 
-theorem prove_submat {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {inpw : List W}
-    (hchk : checkNode M target ngoal m60 guard binit K lanes inpw = true)
-    (hL : ∀ p ∈ lanes, SubRefute p.1 (p.2 - 1))
-    (hRoots : ((inpw.sublists.filter (okRoot m60 guard binit K)).map
-      (fun l => (⟨0, Nat.sub binit (sumC l), l⟩ : St))).all
-      (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) :
-    SubRefute M K :=
-  prove_submatA (A := INP_ALL) hchk hL hRoots
-
 def checkNodeS (M target ngoal m60 guard binit K : ℕ) (lanes : List (ℕ × ℕ)) : Bool :=
   let pairs := mkPairs M target (List.range NM)
   Nat.beq (Nat.land M CELL_FULL) M &&
@@ -4454,15 +4390,6 @@ theorem checkNodeA_mk {M target ngoal m60 guard binit K : ℕ} {lanes : List (�
     obtain ⟨x, hx, rfl, _, _⟩ := mem_mkInpwA hw
     exact List.contains_iff_mem.mpr (List.mem_map.mpr ⟨x, hx, rfl⟩)
 
-theorem prove_submatS {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)}
-    (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true)
-    (hL : ∀ p ∈ lanes, SubRefute p.1 (p.2 - 1))
-    (hRoots : (((mkInpwA M target lanes INP_ALL).sublists.filter (okRoot m60 guard binit K)).map
-      (fun l => (⟨0, Nat.sub binit (sumC l), l⟩ : St))).all
-      (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) :
-    SubRefute M K :=
-  prove_submatA (A := INP_ALL) (checkNodeA_mk hchk) hL hRoots
-
 theorem prove_submatAS {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A : List ℕ}
     (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true)
     (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1))
@@ -4490,7 +4417,6 @@ theorem rootFree_of_subRefuteFrom {M K : ℕ} {A : List ℕ} (req : List ℕ) (h
     RootFree M A K req := by
   intro zs S hle hS _ hpor
   exact h (build_subset (build_mono (liveTrace_to_build (livePor_to_trace hpor)) hle) hS)
-
 
 /-! ## freek15 additions (type-free, free NOT): packed transports, Bool batches, root expansion -/
 
@@ -4800,8 +4726,240 @@ theorem coverTop {K : ℕ} {masks : List ℕ}
     rw [List.mem_toFinset, e]
     exact List.mem_map.mpr ⟨r, hr, rfl⟩
 
-theorem N {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A req : List ℕ} (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true) (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1)) (hRoots : (((mkInpwA M target lanes A).sublists.filter (fun l => reqIn M req l && okRoot m60 guard binit K l)).map (fun l => (⟨0, Nat.sub binit (sumC l), l⟩ : St))).all (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) : RootFree M A K req:=prove_rootFreeS hchk hL hRoots
-theorem O {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A : List ℕ} (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true) (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1)) (hRoots : (((mkInpwA M target lanes A).sublists.filter (okRoot m60 guard binit K)).map (fun l => (⟨0, Nat.sub binit (sumC l), l⟩ : St))).all (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) : SubRefuteFrom M A K:=prove_submatAS hchk hL hRoots
+/-! h3: fast root enumeration (rootsF_eq: same list as sublists.filter okRoot) -/
+
+def cu2 (ws : List W) : ℕ := Nat.lor (ncuts false ws) (ncuts true ws)
+
+def annW (rv : List W) : List (W × ℕ) :=
+  List.rec (motive := fun _ => List (W × ℕ)) [] (fun a t ih => (a, cu2 (a :: t)) :: ih) rv
+
+def rTest (M m60 guard binit k : ℕ) (q : List ℕ) (acc : List W) (len sum c0 c1 : ℕ) : Bool :=
+  (!Nat.beq len 0 && Nat.ble len (k + 1) &&
+   Nat.beq (Nat.land (Nat.sub binit sum) guard) guard &&
+   Nat.beq (Bool.rec (motive := fun _ => ℕ) c0 c1 (!Nat.beq len (k + 1))) m60 &&
+   (if Nat.beq len k then disjPair m60 acc else true)) && reqIn M q acc
+
+def rGo (M m60 guard binit k : ℕ) (q : List ℕ) (xs : List (W × ℕ)) :
+    List W → ℕ → ℕ → ℕ → ℕ → List St → List St :=
+  List.rec (motive := fun _ => List W → ℕ → ℕ → ℕ → ℕ → List St → List St)
+    (fun acc len sum c0 c1 out =>
+      Bool.rec (motive := fun _ => List St) out (⟨0, Nat.sub binit sum, acc⟩ :: out)
+        (rTest M m60 guard binit k q acc len sum c0 c1))
+    (fun ac _ ih acc len sum c0 c1 out =>
+      Bool.rec (motive := fun _ => List St) out
+        (ih acc len sum c0 c1
+          (Bool.rec (motive := fun _ => List St) out
+            (ih (ac.1 :: acc) (Nat.succ len) (Nat.add ac.1.c sum) (Nat.lor ac.1.s0 c0) (Nat.lor ac.1.s1 c1) out)
+            (Nat.ble (Nat.succ len) (k + 1))))
+        (Nat.beq (Nat.land (Nat.lor (Nat.lor c0 c1) ac.2) m60) m60))
+    xs
+
+def rootsF (M : ℕ) (q : List ℕ) (m60 guard binit k : ℕ) (inpw : List W) : List St :=
+  rGo M m60 guard binit k q (annW inpw.reverse) [] 0 0 0 0 []
+
+theorem okRoot_len {m60 guard binit k : ℕ} {l : List W} (h : okRoot m60 guard binit k l = true) :
+    l.length ≤ k + 1 := by
+  unfold okRoot at h
+  simp only [Bool.and_eq_true] at h
+  exact Nat.le_of_ble_eq_true h.1.1.1.2
+
+theorem okRoot_cuts {m60 guard binit k : ℕ} {l : List W} (h : okRoot m60 guard binit k l = true) :
+    ncuts (!Nat.beq l.length (k + 1)) l = m60 := by
+  unfold okRoot at h
+  simp only [Bool.and_eq_true] at h
+  exact Nat.eq_of_beq_eq_true h.1.2
+
+theorem cuts_bound {dd : Bool} {x acc rv : List W} (hx : ∀ w ∈ x, w ∈ rv) (r : ℕ)
+    (h : (ncuts dd (x ++ acc)).testBit r = true) :
+    (Nat.lor (Nat.lor (ncuts false acc) (ncuts true acc)) (cu2 rv)).testBit r = true := by
+  unfold cu2
+  rw [testBit_ncuts, List.any_append, Bool.or_eq_true, List.any_eq_true, List.any_eq_true] at h
+  simp only [lor_eq, Nat.testBit_lor, testBit_ncuts, Bool.or_eq_true, List.any_eq_true]
+  rcases h with ⟨w, hw, hb⟩ | ⟨w, hw, hb⟩
+  · right; cases dd
+    · left; exact ⟨w, hx w hw, hb⟩
+    · right; exact ⟨w, hx w hw, hb⟩
+  · left; cases dd
+    · left; exact ⟨w, hw, hb⟩
+    · right; exact ⟨w, hw, hb⟩
+
+theorem rGo_eq (M m60 guard binit k : ℕ) (q : List ℕ) :
+    ∀ (rv acc : List W) (len sum c0 c1 : ℕ) (out : List St),
+      len = acc.length → sum = sumC acc → c0 = ncuts false acc → c1 = ncuts true acc →
+      rGo M m60 guard binit k q (annW rv) acc len sum c0 c1 out =
+        ((rv.reverse.sublists.filter (fun x => reqIn M q (x ++ acc) && okRoot m60 guard binit k (x ++ acc))).map
+          (fun x => (⟨0, Nat.sub binit (sumC (x ++ acc)), x ++ acc⟩ : St))) ++ out := by
+  intro rv
+  induction rv with
+  | nil =>
+    intro acc len sum c0 c1 out hl hs h0 h1
+    subst hl hs h0 h1
+    have ht : rTest M m60 guard binit k q acc acc.length (sumC acc) (ncuts false acc) (ncuts true acc) =
+        (reqIn M q acc && okRoot m60 guard binit k acc) := by
+      unfold rTest okRoot
+      have he : (!acc.isEmpty) = !Nat.beq acc.length 0 := by cases acc <;> rfl
+      have hc : Bool.rec (motive := fun _ => ℕ) (ncuts false acc) (ncuts true acc) (!Nat.beq acc.length (k + 1)) =
+          ncuts (!Nat.beq acc.length (k + 1)) acc := by cases (!Nat.beq acc.length (k + 1)) <;> rfl
+      rw [he, hc]
+      exact Bool.and_comm _ _
+    show Bool.rec (motive := fun _ => List St) out (⟨0, Nat.sub binit (sumC acc), acc⟩ :: out)
+        (rTest M m60 guard binit k q acc acc.length (sumC acc) (ncuts false acc) (ncuts true acc)) = _
+    rw [ht]
+    cases hp : (reqIn M q acc && okRoot m60 guard binit k acc) <;>
+      simp only [List.reverse_nil, List.sublists_nil, List.filter_cons, List.filter_nil, List.nil_append, hp,
+        Bool.false_eq_true, ↓reduceIte, List.map_nil, List.map_cons] <;> rfl
+  | cons a rv ih =>
+    intro acc len sum c0 c1 out hl hs h0 h1
+    subst hl hs h0 h1
+    show Bool.rec (motive := fun _ => List St) out
+        (rGo M m60 guard binit k q (annW rv) acc acc.length (sumC acc) (ncuts false acc) (ncuts true acc)
+          (Bool.rec (motive := fun _ => List St) out
+            (rGo M m60 guard binit k q (annW rv) (a :: acc) (Nat.succ acc.length) (Nat.add a.c (sumC acc))
+              (Nat.lor a.s0 (ncuts false acc)) (Nat.lor a.s1 (ncuts true acc)) out)
+            (Nat.ble (Nat.succ acc.length) (k + 1))))
+        (Nat.beq (Nat.land (Nat.lor (Nat.lor (ncuts false acc) (ncuts true acc)) (cu2 (a :: rv))) m60) m60) = _
+    cases hc : Nat.beq (Nat.land (Nat.lor (Nat.lor (ncuts false acc) (ncuts true acc)) (cu2 (a :: rv))) m60) m60
+    · have hnil : (a :: rv).reverse.sublists.filter
+          (fun x => reqIn M q (x ++ acc) && okRoot m60 guard binit k (x ++ acc)) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro x hx hp
+        simp only [Bool.and_eq_true] at hp
+        have hcut := okRoot_cuts hp.2
+        have hxs : ∀ w ∈ x, w ∈ a :: rv := fun w hw =>
+          List.mem_reverse.mp ((List.mem_sublists.mp hx).subset hw)
+        have he : Nat.land (Nat.lor (Nat.lor (ncuts false acc) (ncuts true acc)) (cu2 (a :: rv))) m60 = m60 := by
+          apply Nat.eq_of_testBit_eq; intro r
+          rw [land_eq, Nat.testBit_land]
+          cases hm : m60.testBit r
+          · simp
+          · rw [cuts_bound hxs r (by rw [hcut]; exact hm)]; rfl
+        rw [he] at hc
+        simp [Nat.beq_refl] at hc
+      rw [hnil]; rfl
+    · dsimp only
+      have e : ∀ x : List W, (x ++ [a]) ++ acc = x ++ a :: acc := fun x => by rw [List.append_assoc]; rfl
+      rw [List.reverse_cons, List.sublists_concat, List.filter_append, List.map_append, List.append_assoc,
+        ih acc acc.length (sumC acc) (ncuts false acc) (ncuts true acc) _ rfl rfl rfl rfl,
+        List.filter_map, List.map_map]
+      congr 1
+      cases hb : Nat.ble (Nat.succ acc.length) (k + 1)
+      · dsimp only
+        have hnil : rv.reverse.sublists.filter
+            ((fun x => reqIn M q (x ++ acc) && okRoot m60 guard binit k (x ++ acc)) ∘ fun x => x ++ [a]) = [] := by
+          rw [List.filter_eq_nil_iff]
+          intro x _ hp
+          simp only [Function.comp, e, Bool.and_eq_true] at hp
+          have hlen := okRoot_len hp.2
+          simp only [List.length_append, List.length_cons] at hlen
+          rw [Nat.ble_eq_true_of_le (by omega : Nat.succ acc.length ≤ k + 1)] at hb
+          exact Bool.noConfusion hb
+        rw [hnil]; rfl
+      · dsimp only
+        rw [ih (a :: acc) (Nat.succ acc.length) (Nat.add a.c (sumC acc)) (Nat.lor a.s0 (ncuts false acc))
+          (Nat.lor a.s1 (ncuts true acc)) out rfl rfl rfl rfl]
+        simp only [Function.comp_def, e]
+
+theorem rootsF_eq (M : ℕ) (q : List ℕ) (m60 guard binit k : ℕ) (inpw : List W) :
+    rootsF M q m60 guard binit k inpw =
+      (inpw.sublists.filter (fun l => reqIn M q l && okRoot m60 guard binit k l)).map
+        (fun l => (⟨0, Nat.sub binit (sumC l), l⟩ : St)) := by
+  unfold rootsF
+  rw [rGo_eq M m60 guard binit k q inpw.reverse [] 0 0 0 0 [] rfl rfl rfl rfl]
+  simp only [List.reverse_reverse, List.append_nil]
+
+def loF (w pw : ℕ) (P : List ℕ) : ℕ :=
+  List.rec (motive := fun _ => ℕ) 0
+    (fun p _ ih => Nat.add (Bool.rec (motive := fun _ => ℕ) 0 (Nat.sub pw 1) (w.testBit p)) (Nat.mul pw ih)) P
+
+def hiF (h pw : ℕ) (P : List ℕ) : ℕ :=
+  List.rec (motive := fun _ => ℕ) 0 (fun _ _ ih => Nat.add h (Nat.mul pw ih)) P
+
+def encF (w : ℕ) (Q : List ℕ) : ℕ :=
+  List.rec (motive := fun _ => ℕ) 0 (fun q _ ih => Nat.add (w.testBit q).toNat (Nat.mul 2 ih)) Q
+
+def mkWF (P Q : List ℕ) (pw : ℕ) (lanes : List (ℕ × ℕ)) (w : ℕ) : W :=
+  let lo := loF w pw P
+  let hi := hiF (encF w Q) pw P
+  let s1 := Nat.xor lo hi
+  let a := packFlatA w lanes
+  let b := packFlatB w lanes
+  ⟨⟨⟨w, lo⟩, ⟨hi, Nat.land lo s1⟩⟩, ⟨⟨s1, a⟩, ⟨b, Nat.lor a b⟩⟩⟩
+
+def mkInpwF (M target : ℕ) (lanes : List (ℕ × ℕ)) (A : List ℕ) : List W :=
+  let P := (List.range NM).filter fun b => M.testBit b && target.testBit b
+  let Q := (List.range NM).filter fun b => M.testBit b && !target.testBit b
+  let raw := (A.map (fun x => Nat.land x M)).filter (fun y => !Nat.beq y 0 && !Nat.beq y M)
+  (dedupNat raw []).map (mkWF P Q (2 ^ Q.length) lanes)
+
+theorem enc_append (l1 l2 : List Bool) : enc (l1 ++ l2) = enc l1 + 2 ^ l1.length * enc l2 := by
+  induction l1 with
+  | nil => simp [enc]
+  | cons b l ih => simp only [List.cons_append, enc, ih, List.length_cons, pow_succ]; ring
+
+theorem enc_replicate (n : ℕ) (b : Bool) : enc (List.replicate n b) = (Bool.rec 0 (2 ^ n - 1) b : ℕ) := by
+  induction n with
+  | zero => cases b <;> rfl
+  | succ n ih =>
+    rw [List.replicate_succ, enc, ih, pow_succ]
+    have h1 : 1 ≤ 2 ^ n := Nat.one_le_two_pow
+    cases b <;> simp <;> omega
+
+theorem encF_eq (w : ℕ) (Q : List ℕ) : encF w Q = enc (Q.map w.testBit) := by
+  induction Q with
+  | nil => rfl
+  | cons q Q ih => simp only [List.map_cons, enc]; rw [← ih]; rfl
+
+theorem loF_eq (w : ℕ) (P Q : List ℕ) :
+    loF w (2 ^ Q.length) P = loOf (P.flatMap fun p => Q.map fun q => (p, q)) w := by
+  induction P with
+  | nil => rfl
+  | cons p P ih =>
+    have e : ((p :: P).flatMap fun p => Q.map fun q => (p, q)).map (fun pq => w.testBit pq.1) =
+        List.replicate Q.length (w.testBit p) ++
+          (P.flatMap fun p => Q.map fun q => (p, q)).map (fun pq => w.testBit pq.1) := by
+      simp [List.flatMap_cons, List.map_append, List.map_map, Function.comp_def, List.map_const']
+    unfold loOf; rw [e, enc_append, List.length_replicate, enc_replicate]
+    unfold loOf at ih; rw [← ih]; rfl
+
+theorem hiF_eq (w : ℕ) (P Q : List ℕ) :
+    hiF (encF w Q) (2 ^ Q.length) P = hiOf (P.flatMap fun p => Q.map fun q => (p, q)) w := by
+  induction P with
+  | nil => rfl
+  | cons p P ih =>
+    have e : ((p :: P).flatMap fun p => Q.map fun q => (p, q)).map (fun pq => w.testBit pq.2) =
+        Q.map w.testBit ++ (P.flatMap fun p => Q.map fun q => (p, q)).map (fun pq => w.testBit pq.2) := by
+      simp [List.flatMap_cons, List.map_append, List.map_map, Function.comp_def]
+    unfold hiOf; rw [e, enc_append, List.length_map, ← encF_eq]
+    unfold hiOf at ih; rw [← ih]; rfl
+
+theorem mkInpwF_eq (M target : ℕ) (lanes : List (ℕ × ℕ)) (A : List ℕ) :
+    mkInpwF M target lanes A = mkInpwA M target lanes A := by
+  unfold mkInpwF mkInpwA
+  simp only
+  congr 1
+  funext y
+  unfold mkWF mkW mkPairs
+  rw [loF_eq, hiF_eq]
+
+theorem prove_rootFreeF {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)}
+    {A req : List ℕ}
+    (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true)
+    (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1))
+    (hRoots : (rootsF M req m60 guard binit K (mkInpwF M target lanes A)).all
+      (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) :
+    RootFree M A K req :=
+  prove_rootFreeS hchk hL (by rw [← rootsF_eq, ← mkInpwF_eq]; exact hRoots)
+
+theorem prove_submatAF {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A : List ℕ}
+    (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true)
+    (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1))
+    (hRoots : (rootsF M [] m60 guard binit K (mkInpwF M target lanes A)).all
+      (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) :
+    SubRefuteFrom M A K :=
+  prove_submatAS hchk hL (by rw [← filter_reqIn_nil M (okRoot m60 guard binit K), ← rootsF_eq, ← mkInpwF_eq]; exact hRoots)
+
+theorem N {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A req : List ℕ} (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true) (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1)) (hRoots : (rootsF M req m60 guard binit K (mkInpwF M target lanes A)).all (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) : RootFree M A K req:=prove_rootFreeF hchk hL hRoots
+theorem O {M target ngoal m60 guard binit K : ℕ} {lanes : List (ℕ × ℕ)} {A : List ℕ} (hchk : checkNodeS M target ngoal m60 guard binit K lanes = true) (hL : ∀ p ∈ lanes, SubRefuteFrom p.1 A (p.2 - 1)) (hRoots : (rootsF M [] m60 guard binit K (mkInpwF M target lanes A)).all (fun (s : St) => !noptF M target ngoal m60 guard K s.ls s.pz s.ws) = true) : SubRefuteFrom M A K:=prove_submatAF hchk hL hRoots
 abbrev X (M:ℕ) (A:List ℕ) (k:ℕ):Prop:=SubRefuteFrom M A k
 abbrev T (M:ℕ) (A:List ℕ) (K:ℕ) (q:List ℕ):Prop:=RootFree M A K q
 theorem U (xs:List (ℕ×ℕ)) {M M2 k:ℕ} {A A2:List ℕ} (h:chkTr xs M M2 A A2=true) (hs:SubRefuteFrom M2 A2 k):SubRefuteFrom M A k:=transportP xs h hs
@@ -4814,2991 +4972,2991 @@ theorem G {a b c d:Bool} (h:(((a&&b)&&c)&&d)=true):a=true:=andL (andL (andL h))
 theorem H {a b c d:Bool} (h:(((a&&b)&&c)&&d)=true):b=true:=andR (andL (andL h))
 theorem F {a b c d:Bool} (h:(((a&&b)&&c)&&d)=true):c=true:=andR (andL h)
 theorem I {a b c d:Bool} (h:(((a&&b)&&c)&&d)=true):d=true:=andR h
-abbrev Rt (M t:ℕ) (L:List (ℕ×ℕ)) (A:List ℕ) (m g b K:ℕ):List St:=((mkInpwA M t L A).sublists.filter (okRoot m g b K)).map (fun l=>⟨0,Nat.sub b (sumC l),l⟩)
-abbrev Rq (M t:ℕ) (L:List (ℕ×ℕ)) (A q:List ℕ) (m g b K:ℕ):List St:=((mkInpwA M t L A).sublists.filter (fun l=>reqIn M q l && okRoot m g b K l)).map (fun l=>⟨0,Nat.sub b (sumC l),l⟩)
+abbrev Rt (M t:ℕ) (L:List (ℕ×ℕ)) (A:List ℕ) (m g b K:ℕ):List St:=rootsF M [] m g b K (mkInpwF M t L A)
+abbrev Rq (M t:ℕ) (L:List (ℕ×ℕ)) (A q:List ℕ) (m g b K:ℕ):List St:=rootsF M q m g b K (mkInpwF M t L A)
 abbrev Fn (M t n m g K:ℕ) (s:St):Bool:=!noptF M t n m g K s.ls s.pz s.ws
-abbrev AQ:=3461133
-abbrev AR:=7987230
-abbrev AS:=7190208
-abbrev AT:=1331205
-abbrev AU:=1863687
-abbrev AW:=5857302
-abbrev D9:=839068850
-abbrev EA:=453097152
-abbrev EB:=869010675
-abbrev EC:=771943342
-abbrev ED:=494143325
-abbrev Ea:=671252520
-abbrev Eb:=671091240
-abbrev Ec:=687868480
-abbrev Ed:=715825194
-abbrev Ee:=392000960
-abbrev Ef:=664535079
-abbrev Eg:=238551054
-abbrev Eh:=511180830
-abbrev Ei:=647651366
-abbrev Ej:=119304192
-abbrev Ek:=771940398
-abbrev El:=596523200
-abbrev Em:=939524152
-abbrev En:=251720655
-abbrev Eo:=503441310
-abbrev Ep:=443129856
-abbrev Er:=855846963
-abbrev Es:=788532207
-abbrev Et:=800852975
-abbrev Eu:=732868608
-abbrev Ev:=903089525
-abbrev Ew:=630458725
-abbrev Ex:=426088000
-abbrev Ey:=426086400
-abbrev Ez:=639258627
-abbrev l3:=0x40839a3024543e058c51e4865647096036e11852630df
-abbrev l5:=4363141380
-abbrev l6:=0xffffffffffffffffffffffffffffffffffff
-abbrev lA:=0xfffffffffffffffffffffffffffffffffffffff
-abbrev lB:=0x7ffffffffffffffffffffffff
-abbrev lD:=66537656189
-abbrev lF:=1090785345
-abbrev lG:=34905131040
-abbrev lI:=32220241950
-abbrev lJ:=0xffffffffffffffffffffffffffffffff
-abbrev lK:=66537902141
-abbrev lM:=64340868859
-abbrev lP:=31146233885
-abbrev lQ:=8726282760
-abbrev lR:=0xffffffffffffffff
-abbrev lS:=25088062935
-abbrev lT:=33294251999
-abbrev lU:=385971671
-abbrev lV:=17452565520
-abbrev lW:=0x7ffffffffffffffffffffff
-abbrev lX:=0xfffffffffffffffffffffffff
-abbrev lZ:=32723558430
-abbrev lr:=0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-abbrev lt:=0xffffffffffffffffffffffff
-abbrev lu:=0x3fffffffffffffffffffffffffffffffffffff
-abbrev lv:=0x3ffffffffffffffffffffffffffffffffffffff
-abbrev lw:=68719476735
-abbrev lx:=0x7fffffffffffffff
-abbrev ly:=788724719
-abbrev m4:=62159588985
-abbrev m6:=64356331579
-abbrev m7:=31146235741
-abbrev m8:=0xfffffffffffffffffffff
-abbrev m9:=922975735
-abbrev mD:=855850227
-abbrev mE:=664697319
-abbrev mH:=32715694110
-abbrev mM:=637686219
-abbrev mN:=151038500
-abbrev mO:=0x601230a101f1640e2
-abbrev mQ:=25088061463
-abbrev mR:=16515072
-abbrev mT:=12718920155
-abbrev mU:=56000556580
-abbrev mZ:=33294251968
-abbrev mh:=766958445
-abbrev mi:=1056964608
-abbrev mk:=0xfffffffffffffff
-abbrev mn:=2233928386592
-abbrev mo:=33806219231
-abbrev mq:=67645734912
-abbrev mr:=766774125
-abbrev mt:=2181570690
-abbrev mu:=766955565
-abbrev n2:=10537357337
-abbrev n3:=56000544804
-abbrev n4:=12650221787
-abbrev n5:=51690647072
-abbrev n7:=0x7fffffffffffff
-abbrev nF:=62292467770
-abbrev nG:=30072225820
-abbrev nK:=869216307
-abbrev nM:=721599211
-abbrev nZ:=30534533148
-abbrev nf:=8521760
-abbrev ng:=0x41259871e28c0601240a101f1630e2
-abbrev nl:=545392672
-abbrev np:=10537140569
-abbrev nq:=56000515620
-abbrev nr:=258048
-abbrev ny:=587345955
-abbrev oF:=0x820820820820
-abbrev oI:=0x4f65b1c94d57e134311115075c2ca5d68e244400d
-abbrev oJ:=27917395584
-abbrev oK:=32220241920
-abbrev oL:=22900901205
-abbrev oM:=11108171802
-abbrev oN:=21615386628
-abbrev oO:=49085337600
-abbrev oR:=3591983571
-abbrev oS:=0x3464023853044433c14c35865024815c554465e71e69e61c1c52832061842c22417e48a48247a2
-abbrev oV:=822086769
-abbrev oW:=687868521
-abbrev oX:=664694823
-abbrev oY:=0x820820820820820
-abbrev oc:=11451115
-abbrev ol:=596520960
-abbrev om:=654473703
-abbrev on:=30072225792
-abbrev oo:=30064772892
-abbrev oq:=0x8c67818447c2885803
-abbrev os:=34359738367
-abbrev ou:=63250341946
-abbrev ov:=31146116957
-abbrev ow:=31146235712
-abbrev ox:=21496079364
-abbrev oy:=11812819419
-abbrev oz:=21481432580
-abbrev p0:=10739073050
-abbrev p3:=21481168900
-abbrev p4:=161745444
-abbrev p5:=49085156160
-abbrev p6:=28998219456
-abbrev p7:=0x5cc75250968f4c71d364d3597df04159328771940d89f10148760d54a6d0
-abbrev p8:=0x69d08b10914c0070ca048517391823
-abbrev p9:=0x6d00411c764d4d33597df71168f752
-abbrev pA:=55616679987
-abbrev pB:=65446871100
-abbrev pC:=62277267130
-abbrev pD:=31632774976
-abbrev pE:=587348160
-abbrev pF:=318846144
-abbrev pG:=9150170671482912
-abbrev pH:=630607909
-abbrev pL:=0x6d969a0cd01008e04f11115255351425018d20f1ce2912d284d79080e7cf8918d2
-abbrev pP:=570564642
-abbrev pQ:=620759397
-abbrev pR:=27924209664
-abbrev pS:=44711283264
-abbrev pT:=21481422852
-abbrev pU:=40812306432
-abbrev pV:=30534534940
-abbrev pW:=23628177430
-abbrev pX:=28353601536
-abbrev pY:=251719695
-abbrev pZ:=30064885788
-abbrev pp:=2080
-abbrev ps:=30072111132
-abbrev pt:=22906404885
-abbrev pu:=26172456984
-abbrev pv:=22900901184
-abbrev pw:=61069066296
-abbrev px:=0x75d2cb8e31455d7451
-abbrev py:=32212379550
-abbrev q0:=3670030
-abbrev q1:=25082032151
-abbrev q2:=22906404864
-abbrev q3:=38168309760
-abbrev q4:=20719939584
-abbrev q5:=30534534912
-abbrev q6:=50164067200
-abbrev q7:=12180345307
-abbrev q8:=21625873924
-abbrev q9:=30064887580
-abbrev qA:=10383399
-abbrev qB:=61069069880
-abbrev qC:=0x5d775d8e34512cb145
-abbrev qE:=31632656221
-abbrev qF:=59070443575
-abbrev qH:=133152
-abbrev qI:=0xa10600e216412301f
-abbrev qJ:=0x20820820820820820
-abbrev qM:=323825664
-abbrev qN:=681574440
-abbrev qO:=218104653
-abbrev qP:=391999488
-abbrev qQ:=889195893
-abbrev qR:=391999511
-abbrev qS:=4294967295
-abbrev qT:=12247086
-abbrev qU:=0xffffffffffff
-abbrev qW:=0x6d65500411c76534cd3597df71759160d48d69550f7585d2
-abbrev qX:=1039650877
-abbrev qa:=0x40d59364870768960b74c6ca10189f
-abbrev qb:=0x1c771168f75264d60e6d04d30417df
-abbrev qc:=11983725
-abbrev qg:=352322880
-abbrev qh:=579477504
-abbrev qi:=704815146
-abbrev qj:=630456357
-abbrev qk:=749731884
-abbrev ql:=9664811033
-abbrev qm:=783999022
-abbrev qn:=323826880
-abbrev qo:=855641331
-abbrev qp:=605028681
-abbrev qq:=937393655
-abbrev qr:=3408717
-abbrev qs:=7722845
-abbrev qt:=60129771576
-abbrev qu:=28353495040
-abbrev qv:=27263078400
-abbrev qw:=31625054016
-abbrev qy:=32212379520
-abbrev qz:=27262977600
-abbrev r3:=14176748352
-abbrev r4:=0x5988a471e28c412106
-abbrev r5:=0x14344f75b8e15d52c9
-abbrev r6:=0x54a50958b4c85cc487
-abbrev r7:=30541873180
-abbrev r8:=0x55724b0c53d16dd863
-abbrev r9:=11106598938
-abbrev rA:=285213777
-abbrev rC:=754977645
-abbrev rD:=698781737
-abbrev rE:=0x31f42289028a59671c1043617cf1c94d565b043464
-abbrev rF:=639259075
-abbrev rH:=605180233
-abbrev rI:=161778212
-abbrev rJ:=0x6dd69a0c508255751424b20885178d80e7cf8908d2
-abbrev rK:=0x54a50958b4c75cc4880413dc39b41d35945e31a7df
-abbrev rM:=801042479
-abbrev rN:=0x417df68f75264d60e6d07115095cc4c748854a58b
-abbrev rP:=1048575
-abbrev rQ:=3591983123
-abbrev rR:=4032
-abbrev rT:=0x6d071164e68f75260d
-abbrev rU:=40358903808
-abbrev rV:=0x1931d42152562972d8
-abbrev rW:=31146233856
-abbrev rX:=18538893312
-abbrev rY:=26843648000
-abbrev rZ:=29444124672
-abbrev ra:=25769902104
-abbrev rb:=15032386432
-abbrev rc:=49073359680
-abbrev rd:=0x6037557096e164f7848d688a7d01852d71d115304d4d2
-abbrev re:=32723558400
-abbrev rf:=53435433009
-abbrev rg:=53448278065
-abbrev rh:=64440483900
-abbrev ri:=44722196480
-abbrev rj:=31625170973
-abbrev rk:=31632773149
-abbrev rl:=25088061440
-abbrev rn:=21496078340
-abbrev rs:=100687878
-abbrev rt:=234938382
-abbrev ru:=306782208
-abbrev rv:=0x5984948a47a071275160e64d68f6d028c188106002
-abbrev rx:=11182122
-abbrev rz:=117469191
-abbrev s3:=1863680
-abbrev s4:=0x31150948b58754a5cc4c80057a361d
-abbrev s5:=0x3434053823014463c44d565b1c97e1
-abbrev s6:=14377014
-abbrev s7:=0x2832052c61c218124471b40f5958a1
-abbrev s8:=0x3117a319d49760b0051da21b25c2de
-abbrev sB:=839061715
-abbrev sC:=605179913
-abbrev sD:=161775652
-abbrev sE:=783810606
-abbrev sF:=738200364
-abbrev sG:=302064768
-abbrev sH:=755161965
-abbrev sI:=654313959
-abbrev sJ:=460173312
-abbrev sK:=732868651
-abbrev sL:=906187219
-abbrev sQ:=7518056448
-abbrev sR:=195567
-abbrev sS:=9664811353
-abbrev sU:=5857280
-abbrev sV:=16788512
-abbrev sW:=10117120
-abbrev sX:=0x58371b40f1158a12895c64c2544481
-abbrev sY:=0x41259828c0a101f1240e216306071e
-abbrev sZ:=6124992
-abbrev sc:=21609095172
-abbrev sd:=28353601562
-abbrev se:=27269632000
-abbrev sf:=11799405
-abbrev sg:=31632656192
-abbrev sh:=57811402805
-abbrev si:=22906490901
-abbrev sj:=0x820820820820820820
-abbrev sk:=25438244
-abbrev sl:=47994372096
-abbrev sn:=65514246013
-abbrev so:=62174531193
-abbrev sp:=12650745883
-abbrev sq:=51705585696
-abbrev sr:=21481424388
-abbrev ss:=46892494848
-abbrev su:=25082033600
-abbrev sv:=11812819392
-abbrev sw:=21481432576
-abbrev sx:=117469184
-abbrev sy:=553785408
-abbrev t9:=587204800
-abbrev tA:=15036112896
-abbrev tB:=40349206848
-abbrev tC:=22900899861
-abbrev tD:=20724920320
-abbrev tE:=31625054045
-abbrev tF:=57797512565
-abbrev tG:=16110060480
-abbrev tH:=28991141568
-abbrev tI:=62159818809
-abbrev tJ:=61083746360
-abbrev tK:=22554083349
-abbrev tL:=65431146300
-abbrev tM:=44034333248
-abbrev tN:=28998219483
-abbrev tO:=41886314496
-abbrev tP:=49073544000
-abbrev tR:=9318435
-abbrev tS:=262143
-abbrev tT:=11714604
-abbrev tU:=83886405
-abbrev tV:=13312050
-abbrev tW:=16786436
-abbrev tX:=143395
-abbrev tY:=29630496
-abbrev tZ:=10791456
-abbrev ta:=0x2cb0a10600e216312401f4515d775d
-abbrev tb:=16788516
-abbrev tc:=0x5234665e7e44d81cc00d1110d008f
-abbrev td:=477102108
-abbrev te:=688033833
-abbrev tf:=687865897
-abbrev tg:=369185235
-abbrev th:=352321557
-abbrev ti:=357827925
-abbrev tj:=596520995
-abbrev tk:=839585811
-abbrev tm:=0x3fffffffffffff
-abbrev tn:=494260253
-abbrev tp:=570560715
-abbrev tq:=151038496
-abbrev ts:=392000983
-abbrev tu:=22900899840
-abbrev tv:=44023582720
-abbrev tw:=20406153216
-abbrev tx:=13962052416
-abbrev ty:=13962104832
-abbrev tz:=15267266560
-abbrev u9:=30534533120
-abbrev uB:=191406
-abbrev uD:=2145
-abbrev uE:=3993615
-abbrev ua:=340787220
-abbrev ub:=91542
-abbrev uc:=318844928
-abbrev ud:=822083633
-abbrev ue:=620759360
-abbrev uf:=852172850
-abbrev ug:=374956054
-abbrev uh:=834931825
-abbrev ui:=721596459
-abbrev uj:=486541149
-abbrev uk:=620910949
-abbrev ul:=0x820820820820820820820
-abbrev uv:=5324820
-abbrev uw:=183084
-abbrev ux:=174762
-abbrev uy:=178923
-abbrev uz:=5059776
-abbrev v0:=28353603200
-abbrev v2:=63250108090
-abbrev v3:=27917395610
-abbrev v4:=27262977625
-abbrev v5:=23622411648
-abbrev v6:=46182349504
-abbrev v7:=16506942
-abbrev v8:=42540625920
-abbrev v9:=31138633536
-abbrev vA:=0x28c5981068a471e412
-abbrev vB:=24702186944
-abbrev vC:=16357848000
-abbrev vD:=16110121920
-abbrev vE:=0x7c28037818448c6885
-abbrev vF:=35996182690
-abbrev vG:=44034330624
-abbrev vH:=0x4c858b5094875cc54a
-abbrev vI:=0x54a58b4c85095cc487
-abbrev vJ:=31146116928
-abbrev vK:=64424759100
-abbrev vL:=0x2151d42562d8297193
-abbrev vM:=40359055360
-abbrev vN:=41876093376
-abbrev vO:=54761041971
-abbrev vQ:=13581555
-abbrev vR:=0x5536d93cd0c185f247
-abbrev vS:=44711448576
-abbrev vT:=42540628416
-abbrev vU:=0x8c68037817c2885844
-abbrev vV:=48330365760
-abbrev vW:=26843649600
-abbrev vX:=0x6957586546136d6717
-abbrev vY:=0x4c85cc48758b54a509
-abbrev vZ:=46892497600
-abbrev va:=30064885760
-abbrev vb:=60129771520
-abbrev vc:=30064887552
-abbrev vd:=0x1d42972d8193256215
-abbrev ve:=21480079380
-abbrev vf:=44711280640
-abbrev vg:=13958644544
-abbrev vh:=0x50948758b54a5cc4c8
-abbrev vi:=0x71168f75264e6d060d
-abbrev vj:=0x1d42152d8193297256
-abbrev vk:=32715696000
-abbrev vl:=31625172800
-abbrev vm:=22554083328
-abbrev vn:=30072111104
-abbrev vo:=32715573150
-abbrev vp:=0x20f18d2502912d21ce
-abbrev vq:=27263078425
-abbrev vr:=22554169365
-abbrev vs:=23622411670
-abbrev vt:=49392315264
-abbrev vu:=55616471091
-abbrev vv:=0x7a261c49600431018a
-abbrev vw:=63250104378
-abbrev vx:=23991509014
-abbrev vy:=38177484800
-abbrev vz:=0x2c61812442031c2285
-abbrev wU:=0x6016401f1230e20a1
-abbrev wV:=0x8682469e39251820c
-abbrev yd:=0x47a261c31049618a
-abbrev ye:=5370040320
-abbrev yf:=0x531161d7a349718b
-abbrev yg:=659659
-abbrev AV:=[rR,lQ]
-abbrev a1:=inpA 1416
-abbrev a2:=inpA 2264
-abbrev a3:=inpA 1238
-abbrev a4:=inpA 1073
-abbrev a5:=inpA 3121
-abbrev a6:=inpA 3999
-abbrev a7:=inpA 2392
-abbrev a8:=inpA 2569
-abbrev a9:=inpA 805
-abbrev aA:=inpA 3067
-abbrev aB:=inpA 4027
-abbrev aC:=inpA 2039
-abbrev aD:=inpA 4015
-abbrev aE:=inpA 4029
-abbrev aF:=inpA 3831
-abbrev aG:=inpA 3567
-abbrev aH:=inpA 2046
-abbrev aI:=inpA 3070
-abbrev aJ:=inpA 3069
-abbrev aK:=inpA 3055
-abbrev aL:=inpA 897
-abbrev aM:=inpA 3551
-abbrev aN:=inpA 3581
-abbrev aO:=inpA 197
-abbrev aP:=inpA 1825
-abbrev aQ:=inpA 3959
-abbrev aR:=inpA 3837
-abbrev aS:=inpA 3823
-abbrev aT:=inpA 3965
-abbrev aU:=inpA 3807
-abbrev aV:=inpA 3835
-abbrev aW:=inpA 3935
-abbrev aX:=inpA 3582
-abbrev aY:=inpA 2015
-abbrev aZ:=[(om,10)]
-abbrev ac:=inpA 4091
-abbrev ad:=inpA 4087
-abbrev ae:=inpA 4079
-abbrev af:=inpA 3071
-abbrev ag:=inpA 4031
-abbrev ah:=inpA 3583
-abbrev ai:=inpA 2047
-abbrev aj:=inpA 4093
-abbrev ak:=inpA 4094
-abbrev al:=inpA 3967
-abbrev an:=inpA 2031
-abbrev ao:=inpA 4063
-abbrev ap:=inpA 3063
-abbrev aq:=inpA 3839
-abbrev ar:=inpA 3951
-abbrev au:=inpA 3575
-abbrev aw:=inpA 3039
-abbrev ax:=inpA 4023
-abbrev ay:=inpA 2045
-abbrev az:=inpA 3579
-abbrev b2:=inpA 2242
-abbrev b3:=inpA 281
-abbrev b4:=inpA 277
-abbrev b5:=inpA 156
-abbrev b6:=inpA 86
-abbrev b7:=inpA 2708
-abbrev b8:=inpA 916
-abbrev b9:=inpA 2371
-abbrev bA:=inpA 860
-abbrev bB:=inpA 198
-abbrev bC:=inpA 610
-abbrev bD:=inpA 1702
-abbrev bE:=inpA 2393
-abbrev bF:=inpA 2200
-abbrev bG:=inpA 1200
-abbrev bH:=inpA 369
-abbrev bI:=inpA 456
-abbrev bJ:=inpA 204
-abbrev bK:=inpA 1840
-abbrev bL:=inpA 325
-abbrev bM:=inpA 332
-abbrev bN:=inpA 2117
-abbrev bO:=inpA 1345
-abbrev bP:=inpA 1043
-abbrev bQ:=inpA 1957
-abbrev bR:=inpA 2381
-abbrev bS:=inpA 3267
-abbrev bT:=inpA 477
-abbrev bU:=inpA 2906
-abbrev bV:=inpA 1635
-abbrev bW:=inpA 2505
-abbrev bX:=inpA 2519
-abbrev bY:=inpA 1461
-abbrev bZ:=inpA 452
-abbrev bd:=inpA 1329
-abbrev bf:=inpA 756
-abbrev bg:=inpA 3966
-abbrev bh:=inpA 928
-abbrev bi:=inpA 3395
-abbrev bj:=inpA 2503
-abbrev bk:=inpA 2437
-abbrev bl:=inpA 1717
-abbrev bn:=inpA 2891
-abbrev bo:=inpA 3963
-abbrev bp:=inpA 1346
-abbrev bq:=inpA 2069
-abbrev br:=inpA 1328
-abbrev bs:=inpA 1240
-abbrev bt:=inpA 842
-abbrev bu:=inpA 3105
-abbrev bv:=inpA 3075
-abbrev bw:=inpA 323
-abbrev bx:=inpA 1176
-abbrev bz:=inpA 612
-abbrev c0:=inpA 3838
-abbrev c1:=inpA 4030
-abbrev c2:=inpA 3977
-abbrev c3:=inpA 843
-abbrev c4:=inpA 1849
-abbrev c5:=[(pW,9)]
-abbrev c6:=inpA 2397
-abbrev c7:=inpA 2973
-abbrev c8:=inpA 1006
-abbrev c9:=[(oW,8)]
-abbrev cA:=inpA 3465
-abbrev cB:=inpA 1157
-abbrev cC:=inpA 1268
-abbrev cD:=inpA 2262
-abbrev cE:=[(lI,10)]
-abbrev cF:=inpA 1293
-abbrev cG:=inpA 3271
-abbrev cH:=inpA 605
-abbrev cI:=inpA 3129
-abbrev cJ:=inpA 3385
-abbrev cK:=inpA 141
-abbrev cL:=[(lP,10)]
-abbrev cM:=inpA 3275
-abbrev cN:=inpA 2909
-abbrev cO:=inpA 626
-abbrev cP:=[(pt,9)]
-abbrev cQ:=inpA 2662
-abbrev cR:=inpA 1351
-abbrev cS:=inpA 1429
-abbrev cT:=inpA 2043
-abbrev cU:=inpA 980
-abbrev cV:=inpA 1701
-abbrev cW:=inpA 3189
-abbrev cX:=[(rC,9)]
-abbrev cY:=inpA 1360
-abbrev cZ:=inpA 2765
-abbrev ca:=inpA 1223
-abbrev cb:=inpA 2440
-abbrev cc:=inpA 1336
-abbrev cd:=inpA 1324
-abbrev ce:=inpA 678
-abbrev cf:=inpA 2822
-abbrev cg:=inpA 1313
-abbrev ch:=inpA 228
-abbrev ci:=inpA 579
-abbrev cj:=inpA 2697
-abbrev ck:=inpA 2755
-abbrev cl:=inpA 1172
-abbrev cm:=inpA 2972
-abbrev cn:=inpA 1444
-abbrev co:=inpA 932
-abbrev cp:=[(nG,9)]
-abbrev cq:=inpA 950
-abbrev cr:=inpA 1421
-abbrev cs:=inpA 1330
-abbrev ct:=inpA 692
-abbrev cu:=inpA 725
-abbrev cv:=inpA 1496
-abbrev cw:=inpA 1320
-abbrev cx:=inpA 1367
-abbrev cy:=inpA 2839
-abbrev cz:=inpA 1379
-abbrev d0:=inpA 1319
-abbrev d1:=[(ps,8)]
-abbrev d2:=[(oK,9)]
-abbrev d3:=inpA 886
-abbrev d4:=inpA 1159
-abbrev d5:=inpA 1242
-abbrev d6:=inpA 1370
-abbrev d7:=inpA 2418
-abbrev d8:=inpA 1393
-abbrev d9:=inpA 1933
-abbrev dA:=inpA 874
-abbrev dB:=inpA 851
-abbrev dC:=inpA 903
-abbrev dD:=inpA 2253
-abbrev dE:=inpA 404
-abbrev dF:=inpA 1842
-abbrev dG:=inpA 1827
-abbrev dH:=inpA 1869
-abbrev dI:=inpA 596
-abbrev dJ:=inpA 1061
-abbrev dK:=[(qM,7)]
-abbrev dL:=inpA 1498
-abbrev dM:=inpA 594
-abbrev dN:=inpA 946
-abbrev dO:=inpA 1094
-abbrev dP:=[(ub,8)]
-abbrev dQ:=inpA 1285
-abbrev dR:=inpA 3077
-abbrev dS:=inpA 2196
-abbrev dT:=inpA 1541
-abbrev dU:=[(pZ,8)]
-abbrev dV:=inpA 629
-abbrev dW:=inpA 2951
-abbrev dX:=inpA 2930
-abbrev dY:=inpA 1897
-abbrev dZ:=inpA 1331
-abbrev da:=inpA 3301
-abbrev db:=[(ui,9)]
-abbrev dc:=inpA 3543
-abbrev dd:=[(pY,9)]
-abbrev de:=inpA 2525
-abbrev df:=inpA 269
-abbrev dg:=inpA 1316
-abbrev dh:=inpA 1816
-abbrev di:=inpA 2307
-abbrev dj:=inpA 1318
-abbrev dk:=inpA 684
-abbrev dl:=inpA 216
-abbrev dm:=inpA 2580
-abbrev dn:=inpA 624
-abbrev dp:=inpA 354
-abbrev dq:=inpA 356
-abbrev dr:=inpA 3241
-abbrev ds:=inpA 2563
-abbrev dt:=[(on,8)]
-abbrev du:=inpA 653
-abbrev dv:=inpA 2840
-abbrev dw:=inpA 2627
-abbrev dx:=inpA 2701
-abbrev dy:=inpA 2476
-abbrev dz:=inpA 1260
-abbrev e0:=inpA 894
-abbrev e1:=inpA 606
-abbrev e2:=inpA 3337
-abbrev e3:=inpA 2377
-abbrev e4:=inpA 1574
-abbrev e5:=inpA 2703
-abbrev e6:=[(mu,10)]
-abbrev e7:=inpA 2903
-abbrev e8:=inpA 3411
-abbrev e9:=inpA 2269
-abbrev eA:=inpA 967
-abbrev eB:=inpA 2684
-abbrev eC:=inpA 3635
-abbrev eD:=inpA 2364
-abbrev eE:=inpA 3373
-abbrev eF:=inpA 2499
-abbrev eG:=inpA 1867
-abbrev eH:=inpA 1807
-abbrev eI:=inpA 1973
-abbrev eJ:=inpA 3641
-abbrev eK:=inpA 867
-abbrev eL:=inpA 2389
-abbrev eM:=inpA 500
-abbrev eN:=inpA 2323
-abbrev eO:=inpA 2360
-abbrev eP:=inpA 3939
-abbrev eQ:=[(mr,10)]
-abbrev eR:=inpA 1363
-abbrev eS:=inpA 3897
-abbrev eT:=[(tE,10)]
-abbrev eU:=[(ti,9)]
-abbrev eV:=inpA 3751
-abbrev eW:=inpA 2759
-abbrev eX:=inpA 2887
-abbrev eY:=inpA 331
-abbrev eZ:=inpA 2918
-abbrev ea:=inpA 1447
-abbrev eb:=[(AR,9)]
-abbrev ec:=inpA 1500
-abbrev ed:=inpA 1486
-abbrev ee:=inpA 3283
-abbrev ef:=inpA 3229
-abbrev eg:=inpA 2292
-abbrev eh:=inpA 1076
-abbrev ei:=inpA 3600
-abbrev ej:=inpA 1716
-abbrev ek:=inpA 941
-abbrev el:=inpA 935
-abbrev em:=inpA 1485
-abbrev en:=inpA 2329
-abbrev eo:=inpA 3753
-abbrev ep:=[(ny,8)]
-abbrev er:=inpA 1221
-abbrev es:=inpA 1752
-abbrev et:=inpA 636
-abbrev eu:=inpA 3123
-abbrev ev:=[(rD,8)]
-abbrev ew:=inpA 3139
-abbrev ex:=inpA 1742
-abbrev ey:=inpA 2969
-abbrev ez:=inpA 1002
-abbrev f0:=inpA 1230
-abbrev f1:=inpA 1244
-abbrev f2:=inpA 3207
-abbrev f3:=inpA 3213
-abbrev f4:=[(tT,6),(rx,6),(3727374,6),(10117158,6)]
-abbrev f5:=[(tT,7),(qi,7),(rt,7),(sE,8),(qT,8),(pP,5),(rs,5)]
-abbrev f6:=[(on,7),(15036055552,5),(pR,6)]
-abbrev f7:=inpA 2829
-abbrev f8:=inpA 1836
-abbrev f9:=[(ty,7),(on,7),(ps,6)]
-abbrev fA:=inpA 1884
-abbrev fB:=inpA 2966
-abbrev fC:=inpA 1482
-abbrev fD:=inpA 4035
-abbrev fE:=[(AW,8)]
-abbrev fF:=inpA 3523
-abbrev fG:=[(lU,10)]
-abbrev fH:=inpA 2550
-abbrev fI:=[(py,10),(lI,10)]
-abbrev fJ:=inpA 1830
-abbrev fK:=inpA 2831
-abbrev fL:=inpA 1838
-abbrev fM:=[(587202595,5)]
-abbrev fN:=[(pP,5),(805309488,4)]
-abbrev fO:=[(ny,8),(pP,5),(553783329,5),(553650273,5),(pE,8),(D9,8),(t9,5),(oV,7),(587202595,5),(sy,5)]
-abbrev fP:=[(vb,5),(229432,5)]
-abbrev fQ:=[(tu,5)]
-abbrev fR:=[(te,8),(qj,7),(qk,7),(tT,7),(553783329,5),(qN,5),(tf,5),(167977,5)]
-abbrev fS:=[(43620764160,5),(vf,5),(Ec,5)]
-abbrev fT:=[(pP,5),(qN,5),(qh,5),(qi,7)]
-abbrev fU:=[(rW,9)]
-abbrev fV:=[(ux,7),(145600,5)]
-abbrev fW:=inpA 1708
-abbrev fX:=inpA 2643
-abbrev fY:=inpA 2835
-abbrev fZ:=inpA 2841
-abbrev fa:=inpA 2773
-abbrev fb:=inpA 1382
-abbrev fc:=inpA 1228
-abbrev fd:=inpA 1384
-abbrev fe:=inpA 1385
-abbrev ff:=inpA 3108
-abbrev fg:=inpA 2261
-abbrev fh:=inpA 1894
-abbrev fj:=inpA 2141
-abbrev fk:=[(ss,9)]
-abbrev fl:=inpA 1653
-abbrev fm:=[(m4,10)]
-abbrev fn:=inpA 501
-abbrev fo:=inpA 850
-abbrev fp:=inpA 1442
-abbrev fq:=inpA 373
-abbrev fr:=inpA 2675
-abbrev fs:=inpA 891
-abbrev ft:=inpA 461
-abbrev fu:=inpA 3031
-abbrev fv:=inpA 2893
-abbrev fw:=inpA 2796
-abbrev fx:=inpA 3363
-abbrev fy:=inpA 2396
-abbrev fz:=inpA 1235
-abbrev g0:=[(tV,6),(ny,6),(qM,6),(uf,7),(323825683,7)]
-abbrev g1:=inpA 3293
-abbrev g2:=inpA 2511
-abbrev g3:=inpA 1518
-abbrev g4:=inpA 1014
-abbrev g5:=inpA 975
-abbrev g6:=inpA 983
-abbrev g7:=inpA 1943
-abbrev g8:=[(nZ,7),(32715571230,8),(re,9),(511303710,9),(tz,5),(qu,5),(469762076,5),(vx,7)]
-abbrev g9:=inpA 917
-abbrev gA:=[(nZ,7),(rt,7),(sd,8)]
-abbrev gB:=[(qu,5),(nZ,7),(pu,5),(tz,5),(va,5),(pZ,7)]
-abbrev gC:=[(mH,10),(AR,9)]
-abbrev gD:=[(tA,8)]
-abbrev gE:=inpA 1394
-abbrev gF:=[(on,7),(pZ,6),(ra,5),(tA,7),(pW,8)]
-abbrev gG:=[(mH,10),(lI,10)]
-abbrev gH:=[(oV,7),(t9,5)]
-abbrev gI:=inpA 2709
-abbrev gJ:=[(qj,6)]
-abbrev gK:=inpA 2521
-abbrev gL:=[(td,6),(Eg,5)]
-abbrev gM:=inpA 1945
-abbrev gN:=inpA 2515
-abbrev gO:=inpA 3313
-abbrev gP:=inpA 3761
-abbrev gQ:=inpA 779
-abbrev gR:=inpA 2641
-abbrev gS:=inpA 921
-abbrev gT:=inpA 476
-abbrev gU:=[(738197548,4),(637689894,5)]
-abbrev gV:=[(qT,8),(qk,6),(rt,6),(qi,6),(sE,7),(Ei,7),(Ek,7)]
-abbrev gW:=[(4792338,5),(ru,5),(tj,8)]
-abbrev gX:=[(ol,6),(uc,5),(ud,5),(587202595,5),(uf,7)]
-abbrev gY:=[(tV,6),(tR,6),(ud,5),(323825683,7)]
-abbrev gZ:=[(tR,7),(tV,7)]
-abbrev ga:=[(q4,8),(pF,8),(oJ,8),(vl,10)]
-abbrev gb:=[(798912,5),(ru,5),(qM,6)]
-abbrev gc:=[(qv,8),(pV,9),(q9,9),(q5,7),(oL,8),(rX,5)]
-abbrev ge:=[(31625172829,12)]
-abbrev gf:=[(qv,7),(pX,7),(rX,5),(rY,5),(20401172480,5),(20719861760,5),(19629416448,5)]
-abbrev gg:=[(qn,9),(sZ,8),(qP,8),(91520,5),(sx,5),(s3,5),(sU,5)]
-abbrev gh:=[(r3,7),(419432000,5),(pv,7)]
-abbrev gi:=[(pV,9)]
-abbrev gj:=[(ub,8),(29444124699,10),(vo,10),(31138633565,10)]
-abbrev gk:=[(rz,8)]
-abbrev gl:=[(rs,5),(uc,5),(50344128,5),(sG,5),(90134,5)]
-abbrev gm:=[(qy,9),(q9,9),(pV,9),(vl,10),(lU,10),(oJ,7),(qz,7),(74898,5),(rA,5)]
-abbrev gn:=[(rY,5),(AQ,7),(ty,7),(31138631709,8),(vr,7)]
-abbrev gp:=inpA 2957
-abbrev gq:=inpA 2899
-abbrev gr:=[(nG,8),(31138631709,8),(114716,5),(rY,5)]
-abbrev gt:=[(oV,7),(th,5),(ud,5),(tU,5),(ue,5),(qg,5),(pQ,7)]
-abbrev gu:=[(re,10),(lI,10)]
-abbrev gv:=inpA 2982
-abbrev gw:=inpA 1958
-abbrev gx:=[(oK,8),(q0,5),(5767190,5),(ps,7),(on,6)]
-abbrev gy:=[(lI,10),(re,10)]
-abbrev gz:=[(nZ,8)]
-abbrev h5:=[(qt,7),(pR,7),(rx,7),(tV,7)]
-abbrev h6:=[(318846163,9)]
-abbrev h7:=[(pE,8)]
-abbrev h8:=[(oV,8)]
-abbrev h9:=[(oV,7),(t9,5),(ud,5),(318768320,5)]
-abbrev hB:=[(pZ,6),(15267323904,6),(23622410262,6),(rt,6),(sd,7),(vx,7)]
-abbrev hC:=inpA 2668
-abbrev hE:=[(mH,9),(511303710,9),(oK,8),(nG,8),(r7,8),(3727374,6),(pX,6),(23622410262,6),(15267323904,6),(Ep,5)]
-abbrev hG:=inpA 1981
-abbrev hH:=[(pF,8),(q4,8),(qz,8),(32715696030,11)]
-abbrev hI:=inpA 1837
-abbrev hJ:=[(th,5),(117440519,5),(uc,5),(sx,5)]
-abbrev hO:=[(vk,10),(py,10),(vl,10),(tE,10),(29444124699,10),(lU,10),(oJ,7),(qz,7),(pV,8),(q9,8),(q1,9),(pu,5),(20719861760,5),(20401172480,5),(q5,6)]
-abbrev hQ:=[(rf,8),(pv,8),(pQ,8)]
-abbrev hU:=[(rs,5)]
-abbrev hV:=[(rz,8),(pF,8),(uc,5),(50344128,5),(318768320,5),(117440519,5),(369190294,8),(385877463,8),(rs,5),(sG,5)]
-abbrev hW:=[(ue,5),(qk,6),(qO,7)]
-abbrev hX:=[(qO,6),(oW,7),(qk,7),(sF,7)]
-abbrev hY:=[(pQ,8)]
-abbrev hZ:=[(oW,7),(Eb,5),(qN,5),(562298913,5),(tU,5),(ue,5),(pQ,7)]
-abbrev hk:=inpA 1829
-abbrev i0:=[(pS,8),(956305017,9),(rf,7),(pw,7),(tf,5),(43620764160,5)]
-abbrev i1:=[(ps,7),(tK,7),(5506389,6),(vJ,7)]
-abbrev i2:=[(24702185472,8),(tD,8),(ru,5),(q2,6),(tw,6)]
-abbrev i3:=[(AU,8)]
-abbrev i4:=[(qj,7),(798723,5),(10385895,9),(798912,5),(AT,5),(El,8),(tj,8)]
-abbrev i5:=[(tj,9)]
-abbrev i6:=[(oX,10)]
-abbrev i7:=[(tj,8),(El,8),(10385895,9),(AT,5),(s3,5),(tR,6),(10117158,6),(Ef,7)]
-abbrev i8:=[(tL,10),(pB,10)]
-abbrev i9:=[(ti,8),(qj,6),(uh,7),(13897077,7)]
-abbrev iA:=inpA 2653
-abbrev iB:=[(pH,8)]
-abbrev iC:=inpA 2965
-abbrev iD:=[(tT,6),(AQ,6),(755159085,7),(rD,7),(pH,7)]
-abbrev iE:=[(qk,7)]
-abbrev iF:=[(qk,6),(tT,6),(218157069,6),(qj,6),(755159085,7),(rD,7)]
-abbrev iG:=[(ri,8),(pB,9),(rh,9),(57811619893,10),(tI,10),(tJ,7),(mu,9)]
-abbrev iH:=inpA 3027
-abbrev iI:=inpA 2534
-abbrev iJ:=[(sh,10),(vM,8),(53435633713,8),(pH,8),(si,9),(AT,5),(61203517497,7)]
-abbrev iK:=[(rj,10),(lP,10)]
-abbrev iL:=[(AQ,7)]
-abbrev iM:=[(114716,5),(5592405,7)]
-abbrev iN:=[(pt,8),(r7,8),(nG,8),(pu,5),(se,8),(vq,8),(tn,9)]
-abbrev iO:=[(rk,11)]
-abbrev iP:=[(tR,7),(tV,7),(9320640,7),(uz,7),(212211,8)]
-abbrev iQ:=[(tn,10)]
-abbrev iR:=[(pt,8),(mu,9),(oO,9),(rf,7),(pw,7)]
-abbrev iS:=inpA 1909
-abbrev iT:=[(tI,9),(ri,7),(tJ,7),(60144451640,7),(se,7),(rg,7),(rD,7)]
-abbrev iU:=inpA 2940
-abbrev iV:=inpA 1652
-abbrev iW:=inpA 2676
-abbrev iX:=inpA 1833
-abbrev iY:=[(62174761017,10),(31632773120,9),(tI,9),(mu,9),(oO,9),(r7,8),(pt,8),(nG,8),(te,6),(nZ,6),(tK,6),(tC,6)]
-abbrev iZ:=[(oL,9),(p5,10),(m4,10),(pA,10),(mr,10),(32715696030,11),(lK,12)]
-abbrev ia:=[(qO,7),(qj,7),(qk,7),(sf,8),(rC,8),(qN,5)]
-abbrev ib:=[(rh,10),(pB,10)]
-abbrev ic:=[(oO,11)]
-abbrev ie:=[(ri,8),(971477049,9),(vf,5),(rf,7),(pw,7)]
-abbrev ig:=[(rC,8),(qk,7)]
-abbrev ii:=inpA 1692
-abbrev ij:=[(2929344,5),(6657600,4),(uz,6)]
-abbrev ik:=inpA 1898
-abbrev il:=[(rC,8),(qk,6),(qj,6),(qr,6),(sf,7)]
-abbrev im:=inpA 2907
-abbrev io:=inpA 2938
-abbrev ip:=inpA 1914
-abbrev iq:=inpA 3879
-abbrev ir:=inpA 3885
-abbrev it:=inpA 971
-abbrev iu:=[(187245,7),(62415,7),(162279,7),(uy,7)]
-abbrev iv:=[(uB,8)]
-abbrev iw:=inpA 3015
-abbrev ix:=[(Es,9),(mr,9),(721423083,7),(sE,7),(3933135,7),(Ef,7)]
-abbrev iy:=inpA 3035
-abbrev iz:=inpA 2780
-abbrev j0:=[(lI,10),(pD,11),(m7,11),(lK,12),(lD,12),(m6,12),(tK,7),(ti,8),(qn,8),(oX,9),(511303710,9),(3994575,9),(nF,9),(oc,9),(p6,9),(mh,11),(vT,11),(tJ,7),(rg,7),(20406153235,7)]
-abbrev j1:=[(qA,9),(pE,8),(AT,5),(798912,5),(ny,8)]
-abbrev j2:=[(te,6),(721423083,7),(uy,7),(sy,5)]
-abbrev j3:=[(uy,8)]
-abbrev j4:=[(pF,6)]
-abbrev j5:=inpA 1750
-abbrev j6:=[(oW,7),(721599168,7)]
-abbrev j7:=[(oW,6),(ux,6),(ny,6),(pE,6),(721423083,7),(721599168,7)]
-abbrev j8:=inpA 2775
-abbrev j9:=inpA 2806
-abbrev jA:=[(tn,9)]
-abbrev jB:=[(mu,9)]
-abbrev jC:=inpA 3933
-abbrev jD:=[(29451202560,9),(sK,9),(63366475835,10),(ri,7),(rD,7),(rg,8)]
-abbrev jE:=[(nF,9),(nK,9),(tJ,7),(60144451640,7),(se,8)]
-abbrev jF:=[(nF,10)]
-abbrev jG:=[(54774411315,10)]
-abbrev jH:=[(62174761017,10),(nF,9),(29451202560,9),(sK,9),(tj,8),(ri,7),(tJ,7),(rg,7),(rD,7)]
-abbrev jI:=[(pB,10),(lI,10),(mu,10),(pD,11),(m6,12)]
-abbrev jJ:=[(on,7),(tx,6),(6657600,4),(26850203200,7)]
-abbrev jK:=[(p6,10)]
-abbrev jL:=[(ti,8),(qn,8),(5767190,5),(uv,5),(4792338,5),(ru,5),(sZ,7),(uh,7),(qR,9)]
-abbrev jM:=[(mE,11)]
-abbrev jN:=[(qz,7),(uh,7)]
-abbrev jO:=[(so,10)]
-abbrev jP:=[(pt,9),(ov,10),(lI,10),(pD,11),(tN,11),(qq,12),(64356093691,11),(qn,8),(511303710,9)]
-abbrev jQ:=[(on,7),(rY,5),(13958696960,5)]
-abbrev jR:=[(sh,10),(pD,11),(mh,11),(m6,12),(rg,8),(698616425,7),(22554084693,9)]
-abbrev jS:=[(tO,9),(pW,9),(qA,9),(s6,9),(54774411315,10),(pU,7),(53687296050,7),(24702091287,7),(53687296000,5),(tX,5),(sW,5)]
-abbrev jT:=[(22554084693,9)]
-abbrev jU:=[(ow,10)]
-abbrev jV:=[(ps,7),(tK,7),(uv,5),(ow,9)]
-abbrev jW:=[(Ef,7),(Ei,7),(AT,5),(tj,8)]
-abbrev jX:=[(tR,6),(rz,6),(qj,7)]
-abbrev jY:=inpA 469
-abbrev jZ:=[(ny,6),(tR,6),(rz,6),(AU,6),(Ef,7),(pH,7),(Ei,7),(664694784,7)]
-abbrev ja:=[(ps,7),(tK,7),(48330181440,7),(sf,7)]
-abbrev jb:=[(p5,9),(pB,9),(Ev,9),(sn,10),(so,10),(qj,6)]
-abbrev jc:=[(rc,9)]
-abbrev jd:=[(p5,10)]
-abbrev je:=[(pS,7),(oW,7),(qQ,8),(tL,9),(sh,9),(qk,6)]
-abbrev jf:=[(oL,9),(sh,10)]
-abbrev jg:=[(qE,11)]
-abbrev jh:=[(sg,10)]
-abbrev ji:=[(mr,9),(ps,7),(sg,9),(tK,7),(ti,8)]
-abbrev jj:=inpA 3699
-abbrev jk:=inpA 2387
-abbrev jl:=[(m4,9),(ov,9),(pV,8),(r7,8),(pt,8),(rc,8),(qw,8),(rC,8),(5506389,6),(oV,6),(qz,6),(oo,6),(qk,6)]
-abbrev jm:=[(vG,5)]
-abbrev jn:=[(rx,6),(tR,6),(10918505,7),(798912,5),(11451072,7)]
-abbrev jo:=[(nF,10),(oX,10),(vT,11),(lD,12),(rh,9),(qc,9),(vV,9),(so,10),(tJ,7),(oW,7)]
-abbrev jp:=[(562298913,5),(pQ,7)]
-abbrev jq:=[(11980845,9)]
-abbrev jr:=[(qc,10)]
-abbrev js:=[(qz,7),(se,8),(sg,9),(q2,6),(on,6),(Ex,7),(ow,9)]
-abbrev jt:=[(vl,10)]
-abbrev ju:=[(oW,6)]
-abbrev jv:=[(uy,7),(798912,5),(170601,5),(tR,6)]
-abbrev jw:=[(AT,5),(rD,7),(qj,7),(698616425,7),(698784320,7),(qc,9),(sH,10)]
-abbrev jx:=inpA 1614
-abbrev jy:=inpA 1628
-abbrev jz:=[(mr,9),(qc,9),(mu,9),(AT,5),(tT,6),(AQ,6),(qj,6),(10918505,7),(rD,7),(698781696,4)]
-abbrev k0:=inpA 1503
-abbrev k3:=inpA 2556
-abbrev k4:=inpA 1532
-abbrev k5:=[(ts,10),(25082033623,10),(rl,9),(24702185495,9),(si,9),(pt,8),(uz,6),(rz,6),(23622410262,6)]
-abbrev k6:=[(ss,9),(tP,10),(q6,10),(lP,10),(sg,10),(lI,10),(32715696030,11),(lS,12),(sl,7),(30541873152,7),(rU,7)]
-abbrev k7:=[(16110120960,9),(uj,9),(pY,9),(22906406229,10),(pB,10),(lP,10),(qr,7),(rc,8)]
-abbrev k8:=[(qy,9)]
-abbrev k9:=[(on,7),(oJ,7),(24702185472,8)]
-abbrev kA:=[(oW,7),(EC,9),(721599168,7),(pY,8)]
-abbrev kB:=[(ux,7),(sH,9),(721599168,7),(pY,8)]
-abbrev kC:=[(uB,8),(nM,9),(rC,8),(pY,8)]
-abbrev kD:=[(721599168,7),(uB,8),(nM,9),(En,9),(rC,8),(pE,6),(rz,6),(pQ,6),(EC,9),(sH,9)]
-abbrev kE:=[(lU,10),(tE,10),(66572251070,11),(ly,11),(33806219200,11),(49085340480,11),(lM,12),(oo,7),(vt,8),(Eo,9),(m4,9),(pC,9),(qc,9),(vB,9),(ow,9),(p6,9),(v6,9),(mh,11),(v2,8),(187245,7),(721423083,7),(v4,7),(570566784,5),(74898,5),(1365,5),(1430,5),(q5,6),(sF,6),(ux,6)]
-abbrev kF:=[(ui,9),(uj,9),(uE,9),(AR,9),(ti,9),(mr,10),(qs,10),(tn,10),(qk,7),(td,7),(Em,5)]
-abbrev kG:=[(s6,9),(rx,7),(229432,5),(114716,5),(3727374,6)]
-abbrev kH:=[(224694,9),(162279,8),(212211,8),(tX,5),(28679,5),(145600,5),(79040,5)]
-abbrev kI:=[(257982,10),(228855,10)]
-abbrev kJ:=[(22906492245,11)]
-abbrev kK:=[(q4,8)]
-abbrev kL:=[(pt,8),(q1,9),(24702185472,8),(qR,9)]
-abbrev kM:=[(lU,10),(mQ,11)]
-abbrev kN:=[(22906406229,10),(357913941,10)]
-abbrev kO:=[(pW,9),(lU,10)]
-abbrev kP:=[(24702186967,11)]
-abbrev kQ:=[(ts,11)]
-abbrev kR:=[(oL,9)]
-abbrev kS:=[(25088062912,11)]
-abbrev kT:=[(pQ,7)]
-abbrev kU:=[(uk,8),(qo,8)]
-abbrev kV:=[(mD,9)]
-abbrev kW:=[(228855,10)]
-abbrev kX:=[(224694,8)]
-abbrev kY:=inpA 2461
-abbrev kZ:=[(rz,6),(pF,6),(oV,6),(208050,6),(ub,6),(uk,7),(sI,7),(162279,7)]
-abbrev ka:=inpA 1718
-abbrev kb:=inpA 3719
-abbrev kc:=[(qB,8),(60129775160,8),(nM,9),(29444126400,9),(oW,6),(ux,6),(ou,10),(44711451200,7),(45097331328,6)]
-abbrev kd:=[(ss,9),(ui,9)]
-abbrev ke:=[(pA,10),(vZ,9),(29444126400,9),(tH,7),(uy,7),(vO,7),(oV,7),(sy,5)]
-abbrev kf:=[(qo,7),(uh,7)]
-abbrev kg:=inpA 3291
-abbrev kh:=inpA 3763
-abbrev kk:=[(29444124699,10),(qz,7),(oJ,7),(mD,9),(61203521145,8),(v2,8)]
-abbrev kl:=[(pA,10),(mD,10)]
-abbrev km:=[(ou,10)]
-abbrev kn:=inpA 1703
-abbrev ko:=[(m4,9),(ou,9),(tI,9),(pC,9),(nM,9),(vZ,9),(29444126400,9),(44711451200,7),(v3,7),(v4,7),(oV,6),(oJ,6),(q3,6),(q4,6),(pF,6),(208050,6)]
-abbrev kp:=[(tO,9),(224694,9),(nF,10),(lP,10),(lM,12),(pU,7),(sU,5)]
-abbrev kq:=inpA 1651
-abbrev kr:=[(sR,10),(m4,10),(q6,10),(pC,10),(sn,10),(qq,12),(qQ,8),(224694,8),(tL,9),(om,9),(50163878784,7),(771754926,7)]
-abbrev ks:=[(145600,5)]
-abbrev kt:=[(ux,7)]
-abbrev ku:=[(145600,5),(ux,6),(2929344,5),(11451072,7)]
-abbrev kv:=[(sH,9),(qc,9),(mr,9),(ue,5),(845,5),(sF,6),(oW,6)]
-abbrev kw:=[(tE,10),(49085340480,11),(lM,12),(qy,9),(mh,11),(uB,9)]
-abbrev kx:=[(ui,9),(pY,9)]
-abbrev ky:=[(sR,10)]
-abbrev kz:=[(rC,8),(sR,9),(nM,9),(EC,9),(En,9),(om,9),(845,5),(ue,5)]
-abbrev l7:=[63,rR,mR,mi,mq,lF,mt,l5,lV]
-abbrev l8:=[63,mi,mq,lF,mt,lQ,lV,lG]
-abbrev l9:=[lF,lV]
-abbrev lC:=[mt,l5,lQ,lV]
-abbrev lE:=[lF,lQ,lG]
-abbrev lH:=[mt,l5,lV]
-abbrev lL:=[lF,lQ,lV,lG]
-abbrev lN:=[lF,l5,lQ,lV]
-abbrev lO:=[lQ,lG]
-abbrev lY:=[63,rR,nr,mR,mq,lF,mt,l5,lQ,lV]
-abbrev la:=[(oJ,8)]
-abbrev lc:=inpA 718
-abbrev ld:=[(pR,7),(qy,8),(24702185472,8),(rY,5),(20401172480,5),(uz,6),(22554084672,5)]
-abbrev le:=[(lD,12),(937390135,11),(12516335,11),(ou,10),(pB,9),(rh,9),(vK,9),(ss,9),(ui,9),(qQ,8),(224694,8),(48330181440,7),(187245,7),(vN,7),(vu,7),(pS,7),(ux,7),(45108338688,7),(47982840576,6),(qk,6),(tT,6),(tB,6),(tv,5),(704643114,5),(167977,5)]
-abbrev lf:=[(qk,7),(pY,8),(qT,8),(mu,9),(qi,6),(Eu,7),(sK,9)]
-abbrev lg:=[(tL,10),(py,10),(lI,10),(51266908160,11),(ly,11),(lM,12),(sl,7),(vc,7),(uw,7),(qk,7),(rc,8)]
-abbrev lh:=inpA 2967
-abbrev li:=[(tH,7),(p6,9),(798723,5)]
-abbrev lj:=[(31138514781,7),(v9,7),(ov,9),(lP,9),(ow,9),(vD,9),(vB,9),(qs,9),(6125015,9),(tN,10),(798723,5),(3933135,7),(62415,7),(3994575,9)]
-abbrev lk:=[(vs,9),(pW,9)]
-abbrev ll:=[(py,10)]
-abbrev lm:=[(16110120960,9)]
-abbrev ln:=[(qy,8),(nG,8),(ov,9),(24702185495,9),(uz,6),(ub,6),(5506389,6),(AU,6),(58254,6),(vD,9),(3994575,9),(vB,9)]
-abbrev lp:=[(lT,12),(tP,10),(sh,10),(pA,10),(su,10),(sH,10),(om,10),(24702185495,9),(oL,9),(721423083,7),(13897077,7),(162279,7),(v4,7),(rf,7)]
-abbrev lq:=[(lT,12),(lM,12),(lK,12),(lD,12),(lS,12),(33806219200,11),(lZ,11),(ly,11),(32715696030,11),(51254590400,11),(qX,10),(25082033623,10),(Et,10),(29444126400,9),(24702185495,9),(nK,9),(511303710,9),(nF,9),(pC,9),(nM,9),(v8,9),(tI,9),(m4,9),(10385895,9),(ov,9),(3994575,9),(vK,9),(31632773120,9),(EB,8),(oK,8),(qT,8),(vt,8),(qw,8),(pt,8),(r7,8),(pV,8),(rC,8),(rc,8),(Eu,7)]
-abbrev lz:=[lF,l5,lQ,lG]
-abbrev m0:=[lF,lG]
-abbrev m1:=[63,nr,lF,l5,lQ,lV,lG]
-abbrev m2:=[lF,mt,l5,lV]
-abbrev m3:=[lF,mt,lQ,lV]
-abbrev m5:=[nr,lF,l5,lQ,lV,lG]
-abbrev mA:=[63,nr,mi,mq,lF,l5,lQ,lV,lG]
-abbrev mB:=[63,nr,mi,mq,lF,mt,lQ,lV,lG]
-abbrev mC:=[63,rR,nr,mi,mt,l5,lG]
-abbrev mF:=[63,mi,mt,l5,lQ,lV]
-abbrev mG:=[63,nr,mR,mi,mq,mt,l5,lQ,lV]
-abbrev mI:=[lF,l5,lQ,lV,lG]
-abbrev mJ:=[lF,mt,lQ,lV,lG]
-abbrev mK:=[63,rR,nr,mi,lF,mt,l5,lQ,lG]
-abbrev mL:=[mt,lV]
-abbrev mP:=[63,rR,mi,lF,mt,l5]
-abbrev mS:=[63,rR,mR,mq,lF,lQ,lV,lG]
-abbrev mV:=[63,rR,nr,mi,l5,lG]
-abbrev mW:=[63,mq,lF,mt,lQ,lV,lG]
-abbrev mX:=[63,lF,mt,l5,lG]
-abbrev mY:=[mq,lF,mt,lQ,lV,lG]
-abbrev ma:=[63,rR,nr,mR,mq,lF,mt,lQ,lV]
-abbrev mb:=[63,mR,mi,mq,mt,l5,lQ,lV]
-abbrev md:=[63,nr,mq,lF,l5,lQ,lV,lG]
-abbrev me:=[lF,l5,lV]
-abbrev mf:=[63,rR,mi,mq,lF,mt,l5,lV]
-abbrev mg:=[63,rR,mR,mq,lF,mt,lQ,lV]
-abbrev mj:=[lQ]
-abbrev ml:=[lF]
-abbrev mm:=[63,rR,nr,mi,lF,mt,l5,lG]
-abbrev ms:=[63,mR,mi,mt,l5,lQ,lV]
-abbrev mv:=[63,rR,mq,lF,lQ,lV,lG]
-abbrev mw:=[63,rR,mq,lF,mt,l5,lV]
-abbrev mx:=[63,rR,mq,lF,mt,lQ,lV]
-abbrev my:=[63,rR,nr,mR,mi,mq,lF,mt,l5,lV]
-abbrev mz:=[lF,mt,lV,lG]
-abbrev n0:=[l5,lQ,lV]
-abbrev n1:=[l5,lQ,lG]
-abbrev n6:=[lF,lQ,lV]
-abbrev n8:=[63,nr,mR,mi,mq,lF,mt,l5,lV,lG]
-abbrev n9:=[63,nr,mR,mi,mq,lF,mt,l5,lQ,lV]
-abbrev nA:=[mq,lF,mt,lQ,lV]
-abbrev nB:=[63,rR,nr,mi,lG]
-abbrev nC:=[rR,nr,mR,mi,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nD:=[l5,lG]
-abbrev nE:=[63,nr,mR,mi,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nH:=[63,rR,mi]
-abbrev nI:=[63,mt,l5,lG]
-abbrev nJ:=[63,rR,mR,mi,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nL:=[63,rR,nr,mi,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nN:=[mR]
-abbrev nO:=[63,rR,nr,mR,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nP:=[63,rR,nr,mR,mi,mq,lF,mt,lQ,lV,lG]
-abbrev nQ:=[63,rR,nr,mR,mi,mq,lF,mt,l5,lV,lG]
-abbrev nR:=[63,rR,nr,mR,mi,mq,mt,l5,lQ,lV,lG]
-abbrev nS:=[nr,mi]
-abbrev nT:=[lF,lV,lG]
-abbrev nU:=[63,rR,lF,mt,l5,lQ]
-abbrev nV:=[rR,nr,mi,lV]
-abbrev nW:=[63,rR,nr,mR,mi,lF,mt,l5,lQ,lV,lG]
-abbrev nX:=[63,rR,nr,mR,mi,mq,lF,mt,l5,lQ,lV]
-abbrev nY:=[63,rR,mR,mi,mq,lQ]
-abbrev nc:=[63,rR,mi,lF,mt,l5,lQ]
-abbrev nd:=[lV]
-abbrev nh:=[63,mq,lF,lQ,lV,lG]
-abbrev ni:=[63,rR,lF,mt,l5]
-abbrev nj:=[63,rR,mi,lF,mt]
-abbrev nm:=[63,mq,lF,mt,l5,lV]
-abbrev nn:=[63,mq,lF,mt,lQ,lV]
-abbrev ns:=[63,lF,mt,l5,lQ,lG]
-abbrev nt:=[63,rR,mR,mi,lQ]
-abbrev nu:=[mq,lF,lQ,lV,lG]
-abbrev nv:=[nr,mR,mi,mq]
-abbrev nx:=[63,rR,nr,mR,mi,mq,lF,mt,l5,lQ,lV,lG]
-abbrev nz:=[mq,lF,mt,l5,lV]
-abbrev o0:=[63,rR,nr,mi]
-abbrev o1:=[63,rR,nr,mi,mq]
-abbrev oA:=[l5,lV]
-abbrev oB:=[lQ,mt,l5,lV]
-abbrev oC:=[lF,mt,l5,lG]
-abbrev oD:=[63,rR,lF,mt]
-abbrev oE:=[63,rR,mi,mt]
-abbrev oG:=[lF,lQ]
-abbrev oH:=[nr,mi,lF]
-abbrev oP:=[rR,mi,lV]
-abbrev oQ:=[nr,lF,lQ,lG]
-abbrev oT:=[63,rR,nr,mq]
-abbrev oU:=[nr,mR,mi]
-abbrev oZ:=[63,l5,lG]
-abbrev oa:=[lF,l5,lQ]
-abbrev ob:=[lF,mt,l5]
-abbrev od:=[63,mt,l5,lQ,lV]
-abbrev oe:=[63,rR,nr,mi,mq,lF,mt,l5,lV,lG]
-abbrev og:=[63,rR,nr,mi,mq,mt,l5,lQ,lV,lG]
-abbrev oh:=[63,rR,nr,mi,mq,lF,mt,l5,lQ,lV]
-abbrev oi:=[63,rR,nr,mi,mq,lF,mt,l5,lQ,lG]
-abbrev oj:=[rR,nr,mi,lV,lG]
-abbrev ot:=[rR,mi]
-abbrev pI:=[lV,lG]
-abbrev pJ:=[rR,nr,mq]
-abbrev pK:=[mt,lV,lG]
-abbrev pM:=[lG,lQ]
-abbrev pN:=[lF,l5,lG]
-abbrev pO:=[rR,nr,mR,mq]
-abbrev qD:=[63,rR,mR,lQ]
-abbrev qG:=[63,rR,lF]
-abbrev qK:=[mt]
-abbrev qL:=[mi]
-abbrev qV:=[rR,mR,lQ]
-abbrev qY:=[rR,mq]
-abbrev qd:=[63,nr,mR,mi]
-abbrev qe:=[nr,lF,lG]
-abbrev qf:=[mR,mi]
-abbrev qx:=[nr,mq]
-abbrev rB:=[63,nr,mq]
-abbrev rG:=[lF,l5]
-abbrev rL:=[63,lG]
-abbrev rO:=[63,nr,mR,mi,mq]
-abbrev rS:=[mR,lQ]
-abbrev rm:=[lV,lF,lQ,lG]
-abbrev ro:=[63,mR,mi]
-abbrev rp:=[mq,lQ]
-abbrev rq:=[l5,lF,lQ,lG]
-abbrev rr:=[lV,lF]
-abbrev ry:=[nr]
-abbrev s9:=[l5]
-abbrev sM:=[nr,lF]
-abbrev sN:=[l5,mt,lV]
-abbrev sO:=[mi,mq,lQ]
-abbrev sP:=[l5,lF,lV]
-abbrev sT:=[63,nr,mi,lF]
-abbrev t0:=[lV,mt]
-abbrev t1:=[lG]
-abbrev t4:=[lG,lF]
-abbrev tr:=[63,rR]
-abbrev uA:=[rR]
-abbrev uC:=[63,nr,mi]
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o3:((((((((((checkNodeS sU 1654784 4202496 255 0 0 4 [])&&(chkTr (unpackSw 0x35941a39b31d45e3dc4dd59951b49a5de55c1c72870411017df89f) sx sU ae a1))&&(a1.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x65d6dd75d38934b3c844a40c30708904c0cb14810a0071ca24c2cb4d75575d77e38638e3) qg sx ae bZ))&&((((bZ.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x6946166d37157576585185942021842412832c51c608610238e31040e44e8207a28a08e0) q0 qg ad bp))&&(bp.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x5594da49c51e5db59d0c704800a08c14910b3cd39285f824) t9 q0 ae aL)))&&((((aL.all (fun a=>ad.contains a))&&(chkTr (unpackSw 0x1c21812c62852442037c27818c6885844803) 587202595 t9 ae b2))&&(b2.all (fun a=>ae.contains a)))&&(checkNodeS ny 570560515 16785440 tS 32 34 7 fM)))&&((((an.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x55750558b4d15dd4a324b2041d02dc1a20c504f15b0213d145a3206dd624863) uv q0 af aL))&&(chkTr (unpackSw 0x41d29d39b21b3dc25c31919945e2de35a1da) ua uv af df))&&(df.all (fun a=>af.contains a))))&&(((((((chkTr (unpackSw 0x58e71a4141028a028850f5d475a44e1428e02c84ce55048d) rs ua al b3)&&(b3.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x8669e20c51882439210671e28c5988a4412) pP rs al b4))&&(b4.all (fun a=>al.contains a)))&&((((chkTr (unpackSw tc) pP pP ai bq)&&(bq.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x59871e4061128a428c51469a38208e8202083c4301) qh ua ai b3))&&(chkTr (unpackSw p7) sy qh ai b5)))&&((((b5.all (fun a=>ai.contains a))&&(chkTr (unpackSw 0x2c68c61817812448441c27c2285885203803) 553783329 sy ai b6))&&(b6.all (fun a=>ai.contains a)))&&(checkNodeS u9 8925478912 21609054208 511 0 0 4 [])))&&((((chkTr (unpackSw rT) va u9 ah br)&&(br.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x85f5532473d96cd0c139b41d35a45e) tu va ag dg))&&(dg.all (fun a=>ah.contains a)))))&&(((((((chkTr (unpackSw 0x49d01a19b31c79e58510271a2834048864c21d53567d850338a80c5c415675c2ca4508d03e2) 553650273 tu ae br)&&(br.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x8910b14c0070ca048) pE ny an aO))&&(aO.all (fun a=>an.contains a)))&&((((checkNodeS 805309488 805306384 3104 511 0 0 3 [])&&(checkNodeS D9 839057554 11296 qS pp 2274 7 fN))&&(an.all (fun a=>ai.contains a)))&&(checkNodeS ol 571084800 25436160 rP 0 0 6 [])))&&((((chkTr (unpackSw 0x4513d13915d755751775d6dd69d2cb24b20b1450c50858e3863823) qM ol ac a2)&&(a2.all (fun a=>ac.contains a)))&&(chkTr (unpackSw oS) qi qM ak bs))&&(bs.all (fun a=>ac.contains a))))&&((((chkTr (unpackSw 0x14310300375b71b61b8e18a17a144f40f30f5d55954952c9289189) rt qi ak b7)&&(b7.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x450057e37a365d61d3954583573143d64134d34971cb18b) td rt ak b8))&&(b8.all (fun a=>ak.contains a)))))&&(((((((chkTr (unpackSw 0x4985d70061456ca64860c68974b70718b2cb3124517a48e3) qr td ak dh)&&(dh.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x5465015844c55c248324c20728c1cc0de09911c05d15a01b3dd39941a35e45c31b86481f8a47e4) pQ qr ae bt))&&(bt.all (fun a=>ak.contains a)))&&((((chkTr (unpackSw p8) oV pQ ae b9)&&(b9.all (fun a=>ae.contains a)))&&(checkNodeS mD sB sV n7 oY 0x9658e58a2965962 10 fO))&&(chkTr (unpackSw 0x39251869e1e02a322419f2e1262086) q1 mD aS ca)))&&((((ca.all (fun a=>an.contains a))&&(chkKill q1 10 14 aS))&&(chkKill mD 10 14 an))&&(chkTr (unpackSw 0x30a7a219649c61000440b29759d3567e21dc4d064a04438c82421851e6920863dc25c55c4582de) vb tu ah br)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma uF:X sU ac 4:=O (G (G (G o3))) J (by decide +kernel)
-lemma yh:X sx ae 4:=U _ (H (G (G o3))) (Z (F (G (G o3))) uF)
-lemma wW:X qg ae 4:=U _ (I (G (G o3))) (Z (G (H (G o3))) yh)
-lemma t5:X q0 ad 4:=U _ (H (H (G o3))) (Z (F (H (G o3))) wW)
-lemma wc:X t9 ae 4:=U _ (I (H (G o3))) (Z (G (F (G o3))) t5)
-lemma yi:X 587202595 ae 4:=U _ (H (F (G o3))) (Z (F (F (G o3))) wc)
-lemma t6:X ny an 7:=O (I (F (G o3))) (E (Z (G (I (G o3))) yi) J) (by decide +kernel)
-lemma EE:X uv af 4:=U _ (H (I (G o3))) (Z (G (F (G o3))) t5)
-lemma AX:X ua af 4:=U _ (F (I (G o3))) (Z (I (I (G o3))) EE)
-lemma wd:X rs al 4:=U _ (G (G (H o3))) (Z (H (G (H o3))) AX)
-lemma yj:X pP al 4:=U _ (F (G (H o3))) (Z (I (G (H o3))) wd)
-lemma yn:X pP ai 4:=U _ (G (H (H o3))) (Z (H (H (H o3))) yj)
-lemma yk:X qh ai 4:=U _ (F (H (H o3))) (Z (H (G (H o3))) AX)
-lemma yl:X sy ai 4:=U _ (I (H (H o3))) (Z (G (F (H o3))) yk)
-lemma A0:X 553783329 ai 4:=U _ (H (F (H o3))) (Z (F (F (H o3))) yl)
-lemma EF:X u9 ah 4:=O (I (F (H o3))) J (by decide +kernel)
-lemma AY:X va ah 4:=U _ (G (I (H o3))) (Z (H (I (H o3))) EF)
-lemma ym:X tu ag 4:=U _ (F (I (H o3))) (Z (I (I (H o3))) AY)
-lemma EH:X 553650273 ae 4:=U _ (G (G (F o3))) (Z (H (G (F o3))) ym)
-lemma wg:X pE an 7:=U _ (F (G (F o3))) (Z (I (G (F o3))) t6)
-lemma EG:X 805309488 an 3:=O (G (H (F o3))) J (by decide +kernel)
-lemma A3:X D9 an 7:=O (H (H (F o3))) (E (Z (F (H (F o3))) yn) (E EG J)) (by decide +kernel)
-lemma we:X ol ac 6:=O (I (H (F o3))) J (by decide +kernel)
-lemma wf:X qM ac 6:=U _ (G (F (F o3))) (Z (H (F (F o3))) we)
-lemma yo:X qi ak 6:=U _ (F (F (F o3))) (Z (I (F (F o3))) wf)
-lemma wX:X rt ak 6:=U _ (G (I (F o3))) (Z (H (I (F o3))) yo)
-lemma AZ:X td ak 6:=U _ (F (I (F o3))) (Z (I (I (F o3))) wX)
-lemma yp:X qr ak 6:=U _ (G (G (I o3))) (Z (H (G (I o3))) AZ)
-lemma uT:X pQ ae 6:=U _ (F (G (I o3))) (Z (I (G (I o3))) yp)
-lemma wh:X oV ae 6:=U _ (G (H (I o3))) (Z (H (H (I o3))) uT)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma yq:X mD an 10:=O (F (H (I o3))) (E t6 (E (Z (F (H (F o3))) yn) (E (Z (F (H (F o3))) A0) (E (Z (G (I (G o3))) EH) (E wg (E A3 (E (Z (G (I (G o3))) wc) (E (Z (G (I (G o3))) wh) (E (Z (G (I (G o3))) yi) (E (Z (F (H (F o3))) yl) J)))))))))) (by decide +kernel)
-lemma EI:X q1 aS 10:=U _ (I (H (I o3))) (Z (G (F (I o3))) yq)
-lemma Ro:T lw aS 14 [63,rR,nr,mR,mq,lF,mt,lQ,lV,lG]:=killP (H (F (I o3))) EI
-lemma Rp:T lw an 14 lY:=killP (F (F (I o3))) yq
-lemma A5:X vb ah 4:=U _ (I (F (I o3))) (Z (H (G (F o3))) ym)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o4:((((((((((chkTr (unpackSw 0x41231259849871e61e28c18c1060068a47a4) sW sU ac a1)&&(chkTr (unpackSw 0x3cf3913515c64815435054c45827466016c56826437042c61812422041c52838618237e3) 229432 sW ac cb))&&(cb.all (fun a=>ac.contains a)))&&(checkNodeS qt 8590131224 51539640352 rP pp 2210 7 fP))&&((((az.all (fun a=>ah.contains a))&&(az.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x35a7c831c61078a1a200449645e8cc39b80941d88b) oV qt aD bu))&&(bu.all (fun a=>az.contains a))))&&((((chkTr (unpackSw 0x40f59571b1c22832051812c62448a1) pQ oV aD bv)&&(bv.all (fun a=>aD.contains a)))&&(chkTr (unpackSw 0x6816066c370574464251349855820d19224f2912d01ce08600439231081f7a4864) te pQ aH di))&&(di.all (fun a=>aD.contains a))))&&((((checkNodeS q2 1410334720 21496070144 rP 32 33 6 fQ)&&(chkTr (unpackSw 0x201a23234a46211c43454c664321c39d51e3cb54c10628c41759871e8a4458) rU q2 ao cc))&&(cc.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x8c67818447c2803885) qj rU ak a7)))&&(((((((a7.all (fun a=>ao.contains a))&&(chkTr (unpackSw yd) qk qj ak a7))&&(a7.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x35a7a200418a31c49661041d45e39b) on q2 ah cc))&&((((chkTr (unpackSw 0x54a48750958b4c85cc) vc on ah cd)&&(cd.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x437cf1c936165b4d50c585124b3e36dd55778d8d2) oJ vc af dj))&&(dj.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw vd) pR oJ af ce)&&(ce.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x58b70c40910888a2875076983870948162135cc44c15a8dc2d94c83487c41c154a3ca25f307) oo pR aj dk))&&(dk.all (fun a=>af.contains a))))&&((((chkTr (unpackSw 0x2041c22432c528618109004e0cf15111200d8107ce84f8d189278d5165d769c75d) uw oo ak aP)&&(aP.all (fun a=>aj.contains a)))&&(chkTr (unpackSw rV) tT uw ak cf))&&(cf.all (fun a=>ak.contains a)))))&&(((((((checkNodeS ve 1048592 21479030788 255 0 0 4 [])&&(chkTr (unpackSw 0x55b51e59c4dd5da49924920c28c1cc0c30861060463cf3924123526e16a472266376061f8608238a47e4) qN ve ae cg))&&(cg.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x6c660168364270574455824c8643d2) qN qN ak a8))&&((((a8.all (fun a=>ae.contains a))&&(checkNodeS 51130368 34082816 17047552 511 0 0 4 []))&&(chkTr (unpackSw oS) Ea 51130368 ak dl))&&(dl.all (fun a=>ac.contains a))))&&((((chkTr (unpackSw 0x1641240de05201808c76272265061668a8e37d179780b4574183d634d3133874d35082cb1c7) vf Ea ai dm)&&(dm.all (fun a=>ak.contains a)))&&(chkTr (unpackSw oq) tf vf ai dn))&&(dn.all (fun a=>ai.contains a))))&&((((checkNodeS vg 9663676736 4294967808 255 0 0 4 [])&&(chkTr (unpackSw 0x8552533d76d40d878f49718d31160e01220f3a36a00a429170810c1ce05e2d2) ye vg ad dp))&&(dp.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x51b4da4995de59d55c8037c27818c688584438934830744c40b3ca2031c21812c6285244) tU ye ae dq))))&&(((((((dq.all (fun a=>ad.contains a))&&(chkTr (unpackSw 0x6d060e69164d70f7520d601409705311515825018d20f1ce2912d285078e8117cd88f8d2) ru tU ac bw))&&(bw.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x36441239831e44c3c64e258651649c5ca54465f71e69c7476c11e02a422219f2e024206312008601f1640e07e18e2) tv ru ai bx))&&((((bx.all (fun a=>ac.contains a))&&(chkTr (unpackSw oq) 167977 tv ai bz))&&(bz.all (fun a=>ai.contains a)))&&(checkNodeS mu sC sD lR oF 0x9659658e38e2 10 fR)))&&((((aH.all (fun a=>ak.contains a))&&(aH.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x3434013823054443c64d55935d666171f6a06237626e41e02a322119f2e42627e189f8e2) nF mu az bA))&&(bA.all (fun a=>aH.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma A4:X sW ac 4:=U _ (G (G (G o4))) (Z (F (G (G o3))) uF)
-lemma A6:X 229432 ac 4:=U _ (H (G (G o4))) (Z (F (G (G o4))) A4)
-lemma yr:X qt az 7:=O (I (G (G o4))) (E (Z (G (H (G o4))) A5) (E (Z (H (H (G o4))) A6) J)) (by decide +kernel)
-lemma wY:X oV aD 7:=U _ (F (H (G o4))) (Z (I (H (G o4))) yr)
-lemma yu:X pQ aD 7:=U _ (G (F (G o4))) (Z (H (F (G o4))) wY)
-lemma Bb:X te aH 7:=U _ (F (F (G o4))) (Z (I (F (G o4))) yu)
-lemma A7:X q2 ag 6:=O (G (I (G o4))) (E ym J) (by decide +kernel)
-lemma wZ:X rU ao 6:=U _ (H (I (G o4))) (Z (F (I (G o4))) A7)
-lemma w1:X qj ak 6:=U _ (I (I (G o4))) (Z (G (G (H o4))) wZ)
-lemma w2:X qk ak 6:=U _ (H (G (H o4))) (Z (F (G (H o4))) w1)
-lemma wi:X on ah 6:=U _ (I (G (H o4))) (Z (F (I (G o4))) A7)
-lemma A8:X vc ah 6:=U _ (G (H (H o4))) (Z (H (H (H o4))) wi)
-lemma uU:X oJ af 6:=U _ (F (H (H o4))) (Z (I (H (H o4))) A8)
-lemma A9:X pR af 6:=U _ (G (F (H o4))) (Z (H (F (H o4))) uU)
-lemma uV:X oo aj 6:=U _ (F (F (H o4))) (Z (I (F (H o4))) A9)
-lemma Ba:X uw ak 6:=U _ (G (I (H o4))) (Z (H (I (H o4))) uV)
-lemma Bc:X tT ak 6:=U _ (F (I (H o4))) (Z (I (I (H o4))) Ba)
-lemma EJ:X ve ad 4:=O (G (G (F o4))) J (by decide +kernel)
-lemma uW:X qN ae 4:=U _ (H (G (F o4))) (Z (F (G (F o4))) EJ)
-lemma Bd:X qN ak 4:=U _ (I (G (F o4))) (Z (G (H (F o4))) uW)
-lemma EK:X 51130368 ac 4:=O (H (H (F o4))) J (by decide +kernel)
-lemma EL:X Ea ak 4:=U _ (F (H (F o4))) (Z (I (H (F o4))) EK)
-lemma yv:X vf ai 4:=U _ (G (F (F o4))) (Z (H (F (F o4))) EL)
-lemma Be:X tf ai 4:=U _ (F (F (F o4))) (Z (I (F (F o4))) yv)
-lemma EM:X vg ah 4:=O (G (I (F o4))) J (by decide +kernel)
-lemma EN:X ye ad 4:=U _ (H (I (F o4))) (Z (F (I (F o4))) EM)
-lemma wj:X tU ae 4:=U _ (I (I (F o4))) (Z (G (G (I o4))) EN)
-lemma yw:X ru ac 4:=U _ (H (G (I o4))) (Z (F (G (I o4))) wj)
-lemma yx:X tv ai 4:=U _ (I (G (I o4))) (Z (G (H (I o4))) yw)
-lemma Bf:X 167977 ai 4:=U _ (H (H (I o4))) (Z (F (H (I o4))) yx)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma w3:X mu aH 10:=O (I (H (I o4))) (E Bb (E (Z (G (F (I o4))) w1) (E (Z (G (F (I o4))) w2) (E (Z (G (F (I o4))) Bc) (E (Z (H (F (I o4))) A0) (E (Z (G (F (I o4))) Bd) (E (Z (H (F (I o4))) Be) (E (Z (H (F (I o4))) Bf) J)))))))) (by decide +kernel)
-lemma Bg:X nF az 10:=U _ (F (F (I o4))) (Z (I (F (I o4))) w3)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o2:((((((((((chkTr (unpackSw 0x417527116d064d60e68f7df5cc58b54a4c7488509) m4 nF aG dr)&&(dr.all (fun a=>az.contains a)))&&(chkKill m4 10 14 aG))&&(chkTr (unpackSw wU) q3 ny an aO))&&((((chkTr (unpackSw rv) q4 q3 aA ch)&&(ch.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x68f60e6d071275164d49459818828c0021067a08a4) pF pE aA bB))&&(bB.all (fun a=>an.contains a))))&&((((chkTr (unpackSw 0x54a4875094c858b5cc) Eb qN ae a8)&&(chkTr (unpackSw 0xa10600e216412301f5214e05625e45a349f) 43620764160 Eb ae ds))&&(ds.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x6cc6066986647120c709305f10d54a48750a4e25905cc2491e128f86188e3cf) Ec qN ai a8)))&&((((checkNodeS pS 10200547392 34510735872 rP qH 141474 7 fS)&&(chkTr (unpackSw rv) oJ pS aA bC))&&(bC.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x7c27818c6885844803) oW pS an bC)))&&(((((((chkTr (unpackSw 0x4e6604c81504447628dc5ca2d600f30362179b48919510441071c8a259628a0d06e254a) on oW aM ci)&&(ci.all (fun a=>an.contains a)))&&(checkNodeS lP ql pT lx 32 33 9 dt))&&(chkTr (unpackSw 0x1240d205e01808c7206ce61468885179780b31638a507) qi qi ai b7))&&((((checkNodeS Ed 571080714 144744480 lw nf 8796387 8 fT)&&(chkTr (unpackSw 0x16104f01b0d51097d279e85888c64d6d37073954583503133d640a5095cc4ca48755758b1cb) rW Ed a6 du))&&(du.all (fun a=>an.contains a)))&&(checkNodeS lP ql pT lx 32 32 9 fU)))&&((((chkTr (unpackSw 0x15c11d0de05a01b0998e27a145030f5ca58b54c4c8489507) oW qk ae dv)&&(dv.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x68f6516d075270d60e34d40d0451012151d72562d82931944d35937e389f) rx oW ac dw))&&(dw.all (fun a=>ae.contains a))))&&((((chkTr (unpackSw vh) ux rx ac cj)&&(cj.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x3103cf5cc48a5495074c858b74c6096c768a64870b0040c37a2861) 145600 sW ac cb))&&(checkNodeS uy 135371 43552 os pp 2208 7 fV))))&&(((((((chkTr (unpackSw 0x3434053813024443c64c15855024835c654464970b68760874a6cc1c22852031812c42460410811447e181f8e2) sE uy ak ck)&&(ck.all (fun a=>ac.contains a)))&&(checkNodeS oJ 10737483904 17179911680 rP 0 0 5 []))&&(chkTr (unpackSw 0x1d41932972562d8215) pR oJ INP_ALL bD))&&((((chkTr (unpackSw 0x8447c259841288612428c71e4983127a400618c61e8c6803) rx pR INP_ALL fW)&&(chkTr (unpackSw 0x4135964d7df4c71d345e5cc41d58b3dc54a39b509) oW rx INP_ALL dx))&&(chkTr (unpackSw 0x45030f5d64957446036c66816427052ca1898e27a1) sF oW INP_ALL fX))&&(chkTr (unpackSw 0x61c0042152972d81962531d43107a2) qj sF INP_ALL fY)))&&((((chkTr (unpackSw 0x31049661c18a0047a2) qk qj INP_ALL bE)&&(chkTr (unpackSw vi) tT qk INP_ALL fZ))&&(checkNodeS pU 2149203968 38663102464 rP 0 0 5 []))&&(chkTr (unpackSw 0x51f4e04a15e35a456269975d38d4512072cb081145) tw pU INP_ALL dy)))&&((((chkTr (unpackSw 0x31f78742288a29059671c1043617c91cf4d565b04338a81022251669c0843e284a4648cc) tx tw INP_ALL dz)&&(chkTr (unpackSw 0x8c68038447818857c25de51b55c49959d4da) qO tx INP_ALL dA))&&(chkTr (unpackSw 0x6956136d6717758654) qr qO INP_ALL dB))&&(chkTr (unpackSw 0x55050f5914d25cd48e1cc2c704614134d44d65e7597e48df) 58254 qr INP_ALL c3))))&&(((((((chkTr (unpackSw rV) 3727374 58254 INP_ALL dC)&&(chkTr (unpackSw 0x78788b7c880984a8cc) uz tw INP_ALL dz))&&(chkTr (unpackSw 0x29921b2de1da19d25c40d59310189f) qM uz INP_ALL f0))&&(chkTr (unpackSw 0x3124c858b50948c5c754a6427056836067416c47a4) 208050 qM INP_ALL f1))&&((((chkTr (unpackSw 0x1d410140d29358771989f2d8256215) tR 208050 INP_ALL f2)&&(chkTr (unpackSw yf) tV tR INP_ALL dD))&&(chkTr (unpackSw sX) 10117158 tV INP_ALL f3))&&(checkNodeS qT 1720330 10526756 lw nf 8788065 7 f4)))&&((((chkTr (unpackSw 0x41239231259851849871e69e61e28c20c18c1060860068a48247a4) qh ru ac bx)&&(chkTr (unpackSw 0x44830c3c738a34b4095cb48854c5074c958a75a61a6da69a65d2c918b2481420020c20820458e07a08608207e3) sG qh aj bF))&&(bF.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x2832052c61c218124471b40f5855035c64c24815441038a1) rs sG ak cl)))&&((((cl.all (fun a=>aj.contains a))&&true)&&true)&&true)))=true:=by decide +kernel
-lemma EO:X m4 aG 10:=U _ (G (G (G o2))) (Z (H (G (G o2))) Bg)
-lemma Rr:T lw aG 14 [63,rR,nr,mR,mq,lF,mt,l5,lV,lG]:=killP (F (G (G o2))) EO
-lemma Bh:X q3 an 7:=U _ (I (G (G o2))) (Z (I (G (F o3))) t6)
-lemma E5:X q4 aA 7:=U _ (G (H (G o2))) (Z (H (H (G o2))) Bh)
-lemma E6:X pF aA 7:=U _ (F (H (G o2))) (Z (I (H (G o2))) wg)
-lemma Bi:X Eb ae 4:=U _ (G (F (G o2))) (Z (G (H (F o4))) uW)
-lemma Bj:X 43620764160 ae 4:=U _ (H (F (G o2))) (Z (F (F (G o2))) Bi)
-lemma Bk:X Ec ai 4:=U _ (I (F (G o2))) (Z (G (H (F o4))) uW)
-lemma w4:X pS an 7:=O (G (I (G o2))) (E (Z (G (I (G o3))) Bj) (E (Z (F (H (F o3))) yv) (E (Z (F (H (F o3))) Bk) J))) (by decide +kernel)
-lemma By:X oJ aA 7:=U _ (H (I (G o2))) (Z (F (I (G o2))) w4)
-lemma wk:X oW an 7:=U _ (I (I (G o2))) (Z (F (I (G o2))) w4)
-lemma Bl:X on aM 7:=U _ (G (G (H o2))) (Z (H (G (H o2))) wk)
-lemma E2:T lP aM 9 []:=N (F (G (H o2))) (E Bl J) (by decide +kernel)
-lemma EP:X qi ai 6:=U _ (I (G (H o2))) (Z (H (I (F o3))) yo)
-lemma EQ:X Ed an 8:=O (G (H (H o2))) (E (Z (F (H (F o3))) yn) (E (Z (G (I (G o3))) uW) (E (Z (F (H (F o3))) yk) (E (Z (F (H (F o3))) EP) J)))) (by decide +kernel)
-lemma ER:X rW a6 8:=U _ (H (H (H o2))) (Z (F (H (H o2))) EQ)
-lemma E0:T lP a6 9 mj:=N (I (H (H o2))) (E ER J) (by decide +kernel)
-lemma wl:X oW ae 6:=U _ (G (F (H o2))) (Z (H (F (H o2))) w2)
-lemma w5:X rx ac 6:=U _ (F (F (H o2))) (Z (I (F (H o2))) wl)
-lemma Bm:X ux ac 6:=U _ (G (I (H o2))) (Z (H (I (H o2))) w5)
-lemma Bn:X 145600 ac 4:=U _ (F (I (H o2))) (Z (F (G (G o4))) A4)
-lemma yy:X uy ac 7:=O (I (I (H o2))) (E Bm (E Bn J)) (by decide +kernel)
-lemma ES:X sE ak 7:=U _ (G (G (F o2))) (Z (H (G (F o2))) yy)
-lemma yz:X oJ INP_ALL 5:=O (F (G (F o2))) J (by decide +kernel)
-lemma Bo:X pR INP_ALL 5:=U _ (I (G (F o2))) (Y 1702 yz)
-lemma w6:X rx INP_ALL 5:=U _ (G (H (F o2))) (Y 1708 Bo)
-lemma wm:X oW INP_ALL 5:=U _ (H (H (F o2))) (Y 2701 w6)
-lemma yA:X sF INP_ALL 5:=U _ (F (H (F o2))) (Y 2643 wm)
-lemma um:X qj INP_ALL 5:=U _ (I (H (F o2))) (Y 2835 yA)
-lemma un:X qk INP_ALL 5:=U _ (G (F (F o2))) (Y 2393 um)
-lemma uX:X tT INP_ALL 5:=U _ (H (F (F o2))) (Y 2841 un)
-lemma Bp:X pU INP_ALL 5:=O (F (F (F o2))) J (by decide +kernel)
-lemma yB:X tw INP_ALL 5:=U _ (I (F (F o2))) (Y 2476 Bp)
-lemma yC:X tx INP_ALL 5:=U _ (G (I (F o2))) (Y 1260 yB)
-lemma yD:X qO INP_ALL 5:=U _ (H (I (F o2))) (Y 874 yC)
-lemma w7:X qr INP_ALL 5:=U _ (F (I (F o2))) (Y 851 yD)
-lemma yE:X 58254 INP_ALL 5:=U _ (I (I (F o2))) (Y 843 w7)
-lemma yI:X 3727374 INP_ALL 5:=U _ (G (G (I o2))) (Y 903 yE)
-lemma wn:X uz INP_ALL 5:=U _ (H (G (I o2))) (Y 1260 yB)
-lemma yF:X qM INP_ALL 5:=U _ (F (G (I o2))) (Y 1230 wn)
-lemma yG:X 208050 INP_ALL 5:=U _ (I (G (I o2))) (Y 1244 yF)
-lemma uo:X tR INP_ALL 5:=U _ (G (H (I o2))) (Y 3207 yG)
-lemma yH:X tV INP_ALL 5:=U _ (H (H (I o2))) (Y 2253 uo)
-lemma Bq:X 10117158 INP_ALL 5:=U _ (F (H (I o2))) (Y 3213 yH)
-lemma wo:X qT INP_ALL 7:=O (I (H (I o2))) (E uX (E w6 (E yI (E Bq J)))) (by decide +kernel)
-lemma yJ:X qh ac 4:=U _ (G (F (I o2))) (Z (G (H (I o4))) yw)
-lemma Br:X sG aj 4:=U _ (H (F (I o2))) (Z (F (F (I o2))) yJ)
-lemma Bs:X rs ak 4:=U _ (I (F (I o2))) (Z (G (I (I o2))) Br)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o5:((((((((((chkTr (unpackSw wV) pP rs ak dE)&&(dE.all (fun a=>ak.contains a)))&&(checkNodeS qm 639254538 144744484 lx mn 2513118308514 9 f5))&&(chkTr (unpackSw 0x55750558b4d15e349d2512022881ce2e019a0c510204f16101b3ce46231c6dd71a75f8638a0) lP qm aq cm))&&((((cm.all (fun a=>ak.contains a))&&(aU.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x35c42239031644a3c44dd5a35224a35cb54572069c6207486c21c22a12041a22c424306011f09f0231620e38a481f) qu ru ah bx))&&(chkTr (unpackSw 0x54a25c10358929b71540f8a14c81da51b21b5cc2de487199) 15036055552 qu ah bG)))&&((((bG.all (fun a=>ah.contains a))&&(checkNodeS oK 10739073024 21481168896 lw qH 141537 8 f6))&&(au.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x69a0823a020880e51431f6dd0c53e324b851557464) oK oK ap cn)))&&((((cn.all (fun a=>au.contains a))&&(chkTr (unpackSw 0x5dd48b4c55115638dc78a7c481060c6466921c120d343) nG oK ap co))&&(co.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x3843014053c344634252249f5a35615e44e020a69c) nG nG aw a9)))&&(((((((a9.all (fun a=>ap.contains a))&&(checkNodeS lP ql pT lx 32 32 9 cp))&&(chkTr (unpackSw 0x25020f2911ce2d218d0e20a112306016401f6e26a172366076461f) ty qr ao bt))&&(chkTr (unpackSw vj) ps oo ad aP))&&((((chkTr (unpackSw 0x5615225a34e05e449f2490cf09011104e15200d6db) on ps ao aP)&&(aP.all (fun a=>ad.contains a)))&&(chkTr (unpackSw sY) on tT INP_ALL f7))&&(chkTr (unpackSw 0x54a3dc48731950939b58b41d4c835a5cc45e) q5 on INP_ALL f8)))&&((((chkTr (unpackSw 0x68409c39022280a5166421e060119f7052a37462e4) oo q5 INP_ALL dF)&&(chkTr (unpackSw 0x2d82152561932971d4) ps oo INP_ALL dG))&&(checkNodeS lP ql pT lx qH 145570 9 f9))&&(ao.all (fun a=>a==lV||aw.contains a))))&&((((lN.all (fun r=>[lV,lF,l5,lQ].contains r))&&(ao.all (fun a=>a==l5||aU.contains a)))&&(oa.all (fun r=>[l5,lF,lQ].contains r)))&&(ao.all (fun a=>a==lF||a6.contains a)))))&&(((((((ao.all (fun a=>a==lQ||aM.contains a))&&(chkTr (unpackSw 0xa116105501b0cf1098247d879e85288c69e6536cd7073984553543133d44084d658a20c1ca) q6 lP ai dH))&&(dH.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x45175d8e32cb1455d7) vk q6 af cq))&&((((cq.all (fun a=>ai.contains a))&&(chkTr (unpackSw p9) vl vk af cq))&&(cq.all (fun a=>af.contains a)))&&(checkNodeS mo q7 q8 l6 nf 9062692 12 ga)))&&((((aA.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x71e0a112416301f0e20602212a32e419f2621e05215a45e349f5624e0412) qv te aw dI))&&(dI.all (fun a=>aH.contains a)))&&(chkTr (unpackSw 0x39b31c41d3d945e35a49621b19929d25c2de1da0047a261c) pt nG ap a9)))&&((((chkTr (unpackSw 0x5a1d44e009c68421652280a39011d2975a315e2d85e400461c1a248a7963100dc) pV pt aw bH)&&(bH.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x3843014053c344634252249f5a35615e44e022119f2a32622e41e082269c) q9 nG aw a9))&&(chkTr (unpackSw 0x2611e019f2e42222a33cf5556c3642601746684705) q5 oo ao aP))))&&(((((((chkTr (unpackSw 0x4543183d63953534175d349474860c6ca68964770b2c71881420028e07a0) 798912 qh ad bF)&&(chkTr (unpackSw 0x2972152d81d4193256) ru sG ad cl))&&(checkNodeS qn 302584000 21242880 os qH 137378 7 gb))&&(chkTr (unpackSw 0x38d4e05a351f4a15e45626427056816037466c41e02a322119f2e426281f) pW qn ao a3))&&((((a3.all (fun a=>ad.contains a))&&(chkTr (unpackSw rN) oL pW ao cr))&&(cr.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x623506447dc4d61ca1634517458dd5d72cb01c31062278449618a11d7230a16a1) ra pP ah bq)))&&((((chkTr (unpackSw 0x3dc31939b41d35a45e) pu ra ah dJ)&&(dJ.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x24b5570d185d6e33c528759310d89971f40100d79904e7da1528de08f81b) rX pu af a4))&&(a4.all (fun a=>ah.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Bt:X pP ak 4:=U _ (G (G (G o5))) (Z (H (G (G o5))) Bs)
-lemma Bu:X qm ak 9:=O (F (G (G o5))) (E Bc (E yo (E wX (E ES (E (Y 4094 wo) (E Bt (E Bs J))))))) (by decide +kernel)
-lemma w8:X lP aq 9:=U _ (I (G (G o5))) (Z (G (H (G o5))) Bu)
-lemma EY:T lP aU 9 oG:=rootFree_of_subRefuteFrom _ (Z (H (H (G o5))) w8)
-lemma w9:X qu ah 4:=U _ (F (H (G o5))) (Z (G (H (I o4))) yw)
-lemma ET:X 15036055552 ah 4:=U _ (I (H (G o5))) (Z (G (F (G o5))) w9)
-lemma yK:X oK au 8:=O (H (F (G o5))) (E (Z (F (F (G o5))) wi) (E (Z (F (F (G o5))) ET) (E (Y 3575 Bo) J))) (by decide +kernel)
-lemma yL:X oK ap 8:=U _ (I (F (G o5))) (Z (G (I (G o5))) yK)
-lemma uY:X nG ap 8:=U _ (H (I (G o5))) (Z (F (I (G o5))) yL)
-lemma EU:X nG aw 8:=U _ (I (I (G o5))) (Z (G (G (H o5))) uY)
-lemma EW:T lP aw 9 oa:=N (H (G (H o5))) (E EU J) (by decide +kernel)
-lemma EV:X ty ao 6:=U _ (F (G (H o5))) (Z (I (G (I o3))) yp)
-lemma uG:X ps ad 6:=U _ (I (G (H o5))) (Z (H (I (H o4))) uV)
-lemma yO:X on ao 6:=U _ (G (H (H o5))) (Z (H (H (H o5))) uG)
-lemma yM:X on INP_ALL 5:=U _ (F (H (H o5))) (Y 2829 uX)
-lemma xc:X q5 INP_ALL 5:=U _ (I (H (H o5))) (Y 1836 yM)
-lemma yN:X oo INP_ALL 5:=U _ (G (F (H o5))) (Y 1842 xc)
-lemma Bv:X ps INP_ALL 5:=U _ (H (F (H o5))) (Y 1827 yN)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma EX:T lP ao 9 lN:=N (F (F (H o5))) (E EV (E yO (E (Y 4063 Bv) J))) (by decide +kernel)
-lemma EZ:T lP ao 9 oa:=B lV (I (F (H o5))) EW (rootFree_reqMono (G (I (H o5))) EX)
-lemma E1:T lP ao 9 oG:=B l5 (H (I (H o5))) EY (rootFree_reqMono (F (I (H o5))) EZ)
-lemma E3:T lP ao 9 mj:=B lF (I (I (H o5))) E0 E1
-lemma E4:T lP ao 9 []:=B lQ (G (G (F o5))) E2 E3
-lemma yP:X lP ao 9:=subRefuteFrom_of_rootFree E4
-lemma Bw:X q6 ai 9:=U _ (H (G (F o5))) (Z (F (G (F o5))) yP)
-lemma Bx:X vk af 9:=U _ (I (G (F o5))) (Z (G (H (F o5))) Bw)
-lemma wp:X vl af 9:=U _ (H (H (F o5))) (Z (F (H (F o5))) Bx)
-lemma Hw:T mo aA 12 []:=N (I (H (F o5))) (E E5 (E E6 (E By (E (Z (G (F (F o5))) wp) J)))) (by decide +kernel)
-lemma E8:X qv aw 7:=U _ (H (F (F o5))) (Z (F (F (F o5))) Bb)
-lemma uH:X pt ap 8:=U _ (I (F (F o5))) (Z (G (G (H o5))) uY)
-lemma E9:X pV aw 8:=U _ (G (I (F o5))) (Z (H (I (F o5))) uH)
-lemma Fa:X q9 aw 8:=U _ (F (I (F o5))) (Z (G (G (H o5))) uY)
-lemma Fb:X q5 ao 6:=U _ (I (I (F o5))) (Z (H (I (H o4))) uV)
-lemma Bz:X 798912 ad 4:=U _ (G (G (I o5))) (Z (F (F (I o2))) yJ)
-lemma xd:X ru ad 4:=U _ (H (G (I o5))) (Z (G (I (I o2))) Br)
-lemma uI:X qn ad 7:=O (F (G (I o5))) (E Bz (E xd (E (Y 4087 yF) J))) (by decide +kernel)
-lemma yQ:X pW ao 7:=U _ (I (G (I o5))) (Z (G (H (I o5))) uI)
-lemma BA:X oL ao 7:=U _ (H (H (I o5))) (Z (F (H (I o5))) yQ)
-lemma E7:X ra ah 4:=U _ (I (H (I o5))) (Z (H (H (H o3))) yj)
-lemma uZ:X pu ah 4:=U _ (G (F (I o5))) (Z (H (F (I o5))) E7)
-lemma BB:X rX af 4:=U _ (F (F (I o5))) (Z (I (F (I o5))) uZ)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o6:((((((((((checkNodeS 31625172829 9999307097 21625865732 lt lG 41398970531 11 gc)&&(aw.all (fun a=>ao.contains a)))&&(aw.all (fun a=>af.contains a)))&&(checkNodeS mo q7 q8 l6 32 32 12 ge))&&((((chkTr (unpackSw 0x6816036c47067456425034815445855c64c220728c08110638d41281f8a4) ub pE aI bB)&&(chkTr (unpackSw 0x6876d370175f64d50a5845e24d02832e11cf1630513a131f3e24234643648e0) pv pQ ag b9))&&(chkTr (unpackSw 0x1847a261c00a4963102838a171b10959540f1ca7e265c0444d63502c48e275c14a5d6450) nZ pv ah cs))&&(cs.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x8620c69e518392824) pw nZ ah bd)&&(bd.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x24b5570dd8516e33c528859411a88e72040201978d60d1cc4d805e7d266434609b80f68f) pX pw af a5))&&(a5.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x71168f7524d364d3590417df1c76d0) qv pX af ct)&&(ct.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x2cb75d8e31455d74511cb65d7e30454d7351) rY tv af bz))&&(chkTr (unpackSw 0x8600c23ce5542486da8e014244e5d42c875a) 20401172480 rY af bz)))&&(((((((bz.all (fun a=>af.contains a))&&(chkTr (unpackSw 0xc524b6e35573d185d66010128771f59340d89961f6a1764) 20719861760 qu af bG))&&(chkTr (unpackSw 0x5e32d775d4518cb14550b22369d3918170854e01e049f19f562262) 19629416448 qh af b5))&&(checkNodeS rZ 12113219584 17330905088 os mn 2443359172705 8 gf))&&((((chkTr (unpackSw 0x59571b40f1218832891640600e201f) pY rZ aq bf)&&(bf.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x69108e38d20d81051265d05d3591d17dc4de60b01130778a48c6d70de3cc25285655870589e5868d8) qn pY ac cu))&&(cu.all (fun a=>aq.contains a))))&&((((checkNodeS qP 370757632 21241856 qS 32 32 7 dK)&&(chkTr (unpackSw qa) sZ qP ac cv))&&(cv.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x40d59371928710189f) s3 sU ac a1)))&&((((chkTr (unpackSw s4) 91520 s3 ac bI)&&(bI.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x40d4da59951b49d5de55c28710189f) sx sU ac a1))&&(checkNodeS Ee 370758080 21242880 n7 mn 2513169422432 9 gg))))&&(((((((chkTr (unpackSw 0x36341d38531d4573cb4e259c50448b5d654a6607206826237626c81df2a32011a02e32600611210211440e17e48a2) 29444124699 Ee af dL)&&(dL.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x436491d54db7cf36169521570b2978911417472d35d98cd45f00460a19649c790322850) r3 ol aE bJ))&&(bJ.all (fun a=>an.contains a)))&&((((chkTr (unpackSw 0x5c72d375f4598cd14151320768d39f8190814c866036058a29672241c8901044876d03e2) vm Ec ag dM)&&(dM.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x3107a218a49661c0043507e21ca4d665c044) vn vm ah cw))&&(cw.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x84755925f3d36cd0c178949b1a131560f00380b51d22339769108559d41d7c84da35a8cc5de45e) 419432000 vn ag cw)&&(cw.all (fun a=>ah.contains a)))&&(checkNodeS qw 9999221056 21625832960 lw qH 137441 8 gh))&&(aE.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x6e160365570974f0df05310714d5605885ce2632d18d0) pV qw aI bK)&&(bK.all (fun a=>aE.contains a)))&&(checkNodeS vo 11106517402 21609055748 mk 32 32 9 gi))&&(chkTr (unpackSw 0x7525d218860e7a000249a3146d05506544ce71159168f50f) 31138633565 vo aI dN))))&&(((((((dN.all (fun a=>aI.contains a))&&(checkNodeS mo q7 q8 l6 nf 9054372 12 gj))&&(aI.all (fun a=>af.contains a)))&&(chkTr (unpackSw vd) qy oK aJ co))&&((((chkTr (unpackSw vh) q9 nG aJ a9)&&(chkTr (unpackSw 0x1d42152972d800461c19648a7a2310) pV pt aJ bH))&&(chkTr (unpackSw 0x4f34365b7e14d51c914344f75b8e15d52c908f0d000d111) rz ny ar aO))&&(chkTr (unpackSw 0x5172442052831c22c618139169d823) pF rz ar bL)))&&((((bL.all (fun a=>ar.contains a))&&(chkTr (unpackSw 0xdc25c05a1da11b28370959540f8a100919b60349530f7a115e2de) ub pF aT dO))&&(dO.all (fun a=>ar.contains a)))&&(checkNodeS lU tg tW qU 32 33 9 dP)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Fc:X 31625172829 aw 11:=O (G (G (G o6))) (E E8 (E E9 (E Fa (E (Z (H (G (G o6))) Fb) (E (Z (H (G (G o6))) BA) (E (Z (F (G (G o6))) BB) J)))))) (by decide +kernel)
-lemma Hu:T mo aw 12 ry:=N (I (G (G o6))) (E Fc J) (by decide +kernel)
-lemma Fo:X ub aI 7:=U _ (G (H (G o6))) (Z (I (H (G o2))) wg)
-lemma yR:X pv ag 6:=U _ (H (H (G o6))) (Z (H (H (I o3))) uT)
-lemma u0:X nZ ah 6:=U _ (F (H (G o6))) (Z (I (H (G o6))) yR)
-lemma wq:X pw ah 6:=U _ (G (F (G o6))) (Z (H (F (G o6))) u0)
-lemma yS:X pX af 6:=U _ (F (F (G o6))) (Z (I (F (G o6))) wq)
-lemma Fd:X qv af 6:=U _ (G (I (G o6))) (Z (H (I (G o6))) yS)
-lemma yT:X rY af 4:=U _ (F (I (G o6))) (Z (F (H (I o4))) yx)
-lemma yU:X 20401172480 af 4:=U _ (I (I (G o6))) (Z (G (G (H o6))) yT)
-lemma BC:X 20719861760 af 4:=U _ (H (G (H o6))) (Z (G (F (G o5))) w9)
-lemma Fe:X 19629416448 af 4:=U _ (F (G (H o6))) (Z (G (F (H o3))) yk)
-lemma yV:X rZ af 8:=O (I (G (H o6))) (E Fd (E yS (E BB (E yT (E yU (E BC (E Fe J))))))) (by decide +kernel)
-lemma u2:X pY aq 8:=U _ (G (H (H o6))) (Z (H (H (H o6))) yV)
-lemma BD:X qn ac 8:=U _ (F (H (H o6))) (Z (I (H (H o6))) u2)
-lemma yW:X qP ac 7:=O (G (F (H o6))) (E wf J) (by decide +kernel)
-lemma BE:X sZ ac 7:=U _ (H (F (H o6))) (Z (F (F (H o6))) yW)
-lemma xe:X s3 ac 4:=U _ (I (F (H o6))) (Z (F (G (G o3))) uF)
-lemma Ff:X 91520 ac 4:=U _ (G (I (H o6))) (Z (H (I (H o6))) xe)
-lemma Fg:X sx ac 4:=U _ (F (I (H o6))) (Z (F (G (G o3))) uF)
-lemma Fh:X Ee ac 9:=O (I (I (H o6))) (E BD (E BE (E yW (E Ff (E Fg (E xe (E uF J))))))) (by decide +kernel)
-lemma yZ:X 29444124699 af 9:=U _ (G (G (F o6))) (Z (H (G (F o6))) Fh)
-lemma yX:X ol an 6:=O (I (H (F o3))) J (by decide +kernel)
-lemma Fk:X r3 aE 6:=U _ (F (G (F o6))) (Z (I (G (F o6))) yX)
-lemma Fi:X vm ag 4:=U _ (G (H (F o6))) (Z (H (H (F o6))) Bk)
-lemma Fj:X vn ah 4:=U _ (F (H (F o6))) (Z (I (H (F o6))) Fi)
-lemma Fl:X 419432000 ag 4:=U _ (G (F (F o6))) (Z (H (F (F o6))) Fj)
-lemma yY:X qw aE 8:=O (F (F (F o6))) (E Fk (E (Z (I (F (F o6))) Fl) (E (Z (I (F (F o6))) yR) J))) (by decide +kernel)
-lemma Fm:X pV aI 8:=U _ (G (I (F o6))) (Z (H (I (F o6))) yY)
-lemma BF:X vo aI 9:=O (F (I (F o6))) (E Fm J) (by decide +kernel)
-lemma Fp:X 31138633565 aI 9:=U _ (I (I (F o6))) (Z (G (G (I o6))) BF)
-lemma Hs:T mo aI 12 qx:=N (H (G (I o6))) (E Fo (E (Z (F (G (I o6))) yZ) (E BF (E Fp J)))) (by decide +kernel)
-lemma BM:X qy aJ 8:=U _ (I (G (I o6))) (Z (F (I (G o5))) yL)
-lemma FF:X q9 aJ 8:=U _ (G (H (I o6))) (Z (G (G (H o5))) uY)
-lemma FG:X pV aJ 8:=U _ (H (H (I o6))) (Z (H (I (F o5))) uH)
-lemma xf:X rz ar 7:=U _ (F (H (I o6))) (Z (I (G (F o3))) t6)
-lemma BG:X pF ar 7:=U _ (I (H (I o6))) (Z (G (F (I o6))) xf)
-lemma Fq:X ub aT 7:=U _ (H (F (I o6))) (Z (F (F (I o6))) BG)
-lemma FC:T lU aT 9 []:=N (I (F (I o6))) (E Fq J) (by decide +kernel)
-abbrev y1:List St:=(Rq lU tg gl al nH qU nl 613566756 9).flatMap (kidsL lU qU nl 8)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Fx:(Rq lU tg gl al nH qU nl 613566756 9).all (fun s=>!isGoalW tg s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Fw:(y1.take 31).all (Fn lU tg tW qU nl 8)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Fv:(y1.drop 31).all (Fn lU tg tW qU nl 8)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o7:((((((((((checkNodeS lU tg tW qU 32 33 9 gk)&&(chkTr (unpackSw 0x59d72342312351e6a439809280620c5da76045414e8c22c84d965f35304d7c11c755c6e23e20e248d60d30101f) sQ ny aW aO))&&(chkTr (unpackSw 0x2211e02622e429f1a30950540d61581130178157d48568d889779340d719) ub sQ bg bM))&&(bM.all (fun a=>aW.contains a)))&&((((chkTr (unpackSw vp) 83906565 tU ae bw)&&(chkTr (unpackSw 0x6826c875472060e3853603cb4574233230c91551210212d62a21a25a44a489f) 90134 83906565 al bL))&&(bL.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x8669e20c518824392) 204850 90134 al dQ)))&&((((dQ.all (fun a=>al.contains a))&&(chkTr (unpackSw 0x10140d28759371989f) tX 204850 al dR))&&(dR.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x5a15944d7418df5d32c701d3116057a349718b11d0dc09b) uc tX al bN)))&&((((bN.all (fun a=>al.contains a))&&(chkTr (unpackSw 0x54a4c84875095cc58b6ca64860768974c70b) 910 q0 aj aL))&&(chkTr (unpackSw qI) rb 910 aj aL))&&(aL.all (fun a=>aj.contains a))))&&(((((((chkTr (unpackSw 0x24e1a02d421a28284d8d381988145639c40451e586703) 50344128 rb al bh)&&(bh.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x4808b69d20551782339114c0070ca) sG rs al b4))&&(checkNodeS lU tg tW qU nl 613566756 9 gl))&&((((al.all (fun a=>a==63||bg.contains a))&&(al.all (fun a=>a==mi||ar.contains a)))&&(ot.all (fun r=>[mi,rR].contains r)))&&(al.all (fun a=>a==rR||aT.contains a))))&&((((chkTr (unpackSw 0x4734b6497cc4ca15f4637615e230560348470f5906d5) lU lU aj cx)&&(cx.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x21d2d11d718526374f6556036e13583063e44825600df) qz oo af aP))&&(chkTr (unpackSw 0x1631240e006201f0a17647236e266061f6a18e38604513ce5d75542cb248) ra pP ao dS)))&&((((dS.all (fun a=>ak.contains a))&&(chkTr (unpackSw 0x88b7878487ca8098cc0c23ce6da554) 74898 ra aj dT))&&(dT.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x69d5172051812442832c61c2391823) th qg ae bp))))&&(((((((chkTr (unpackSw 0x6877017536cd65f08b1570d10632d524f1e15524e4362) rA th ag bO)&&(bO.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x19d7a360b00549731121b1da2de25c) rA rA af bP))&&(bP.all (fun a=>ag.contains a)))&&((((checkNodeS mo q7 q8 l6 pG 0x279e59628a38e3 12 gm)&&(aJ.all (fun a=>af.contains a)))&&(aJ.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x890480070ca71e10c4122868a4598) pF ny aK aO)))&&((((chkTr (unpackSw r4) q4 q3 aK ch)&&(chkTr (unpackSw r4) qz pS aK bC))&&(chkTr (unpackSw 0x5024da48e5c85a055a68465c61074a7228037c478f8c98838423813504474012051c21812cb283244086044) nG qw aA bK))&&(aV.all (fun a=>aq.contains a))))&&((((chkTr (unpackSw r5) pZ qt az bu)&&(checkNodeS lP ql pT lx 32 33 9 dU))&&(chkTr (unpackSw 0x2501cd18e2d221128f7df8234d351765969d041085) rY rb ac bh))&&(chkTr (unpackSw 0x4413043c63823434055d34965147446066c16836427052c61812442021c32851410048df7a2820) AQ ol aB bJ))))&&(((((((chkTr (unpackSw 0x4965145d600408214418a2082ca71161068e64f74d6d289179280f7ce8d084d38e) ty ol aB bJ)&&(chkTr (unpackSw 0x36338531d4573cb4e258b50449c5d654a65f68175c6c71e02a320219f2e22600611440e17e4) vq qP af cv))&&(chkTr (unpackSw 0x2605640df6e13e328e59210d70f1824866034cc649755) 31138631709 vq ac dV))&&(dV.all (fun a=>af.contains a)))&&((((checkNodeS pH 605179905 25428004 os 0 0 6 [])&&(chkTr (unpackSw 0x41238d4e05a451f4a15e35626427066816037456c41c22852031812c62440601230a101f1640e28a481f) vr pH ac bE))&&(bE.all (fun a=>ac.contains a)))&&(checkNodeS lP ql pT lx nl 579217572 9 gn)))&&((((aB.all (fun a=>ac.contains a))&&(chkTr (unpackSw r6) uB qT INP_ALL gp))&&(chkTr (unpackSw qb) rC uB INP_ALL dW))&&(chkTr (unpackSw 0x16401f0e20a1060123) rc rC INP_ALL gq)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma FA:T lU ar 9 uA:=N (G (G (G o7))) (E xf J) (by decide +kernel)
-lemma y0:X sQ aW 7:=U _ (H (G (G o7))) (Z (I (G (F o3))) t6)
-lemma Fr:X ub bg 7:=U _ (F (G (G o7))) (Z (I (G (G o7))) y0)
-lemma Fy:T lU bg 9 ot:=N (I (F (I o6))) (E Fr J) (by decide +kernel)
-lemma Fs:X 83906565 ae 4:=U _ (G (H (G o7))) (Z (F (G (I o4))) wj)
-lemma BH:X 90134 al 4:=U _ (H (H (G o7))) (Z (F (H (G o7))) Fs)
-lemma Ft:X 204850 al 4:=U _ (I (H (G o7))) (Z (G (F (G o7))) BH)
-lemma xg:X tX al 4:=U _ (H (F (G o7))) (Z (F (F (G o7))) Ft)
-lemma BI:X uc al 4:=U _ (I (F (G o7))) (Z (G (I (G o7))) xg)
-lemma Fu:X 910 aj 4:=U _ (H (I (G o7))) (Z (G (F (G o3))) t5)
-lemma xh:X rb aj 4:=U _ (F (I (G o7))) (Z (I (I (G o7))) Fu)
-lemma BJ:X 50344128 al 4:=U _ (G (G (H o7))) (Z (H (G (H o7))) xh)
-lemma BK:X sG al 4:=U _ (F (G (H o7))) (Z (I (G (H o3))) wd)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Fz:T lU al 9 nH:=N (I (G (H o7))) (E wd (E BI (E BJ (E BK (E BH J))))) (expandR lU tg tW qU nl 6 (Rq lU tg gl al nH qU nl 613566756 9) Fx (all_first y1 (Fn lU tg tW qU nl 8) 31 Fw Fv))
-lemma FB:T lU al 9 ot:=B 63 (G (H (H o7))) Fy Fz
-lemma FD:T lU al 9 uA:=B mi (H (H (H o7))) FA (rootFree_reqMono (F (H (H o7))) FB)
-lemma FE:T lU al 9 []:=B rR (I (H (H o7))) FC FD
-lemma y2:X lU al 9:=subRefuteFrom_of_rootFree FE
-lemma xi:X lU aj 9:=U _ (G (F (H o7))) (Z (H (F (H o7))) y2)
-lemma u3:X qz af 6:=U _ (F (F (H o7))) (Z (H (I (H o4))) uV)
-lemma BL:X ra ao 4:=U _ (I (F (H o7))) (Z (G (I (H o7))) Bt)
-lemma xj:X 74898 aj 4:=U _ (H (I (H o7))) (Z (F (I (H o7))) BL)
-lemma wr:X th ae 4:=U _ (I (I (H o7))) (Z (F (H (G o3))) wW)
-lemma y3:X rA ag 4:=U _ (G (G (F o7))) (Z (H (G (F o7))) wr)
-lemma FH:X rA af 4:=U _ (F (G (F o7))) (Z (I (G (F o7))) y3)
-lemma Hq:T mo aJ 12 rB:=N (G (H (F o7))) (E BM (E FF (E FG (E (Z (H (H (F o7))) wp) (E (Z (F (H (F o7))) xi) (E (Z (H (H (F o7))) uU) (E (Z (H (H (F o7))) u3) (E (Z (F (H (F o7))) xj) (E (Z (H (H (F o7))) FH) J))))))))) (by decide +kernel)
-lemma Hh:X pF aK 7:=U _ (I (H (F o7))) (Z (I (G (F o3))) t6)
-lemma Cb:X q4 aK 7:=U _ (G (F (F o7))) (Z (H (H (G o2))) Bh)
-lemma Hi:X qz aK 7:=U _ (H (F (F o7))) (Z (F (I (G o2))) w4)
-lemma FI:X nG aA 8:=U _ (F (F (F o7))) (Z (H (I (F o6))) yY)
-lemma FQ:T lP aA 9 []:=N (H (G (H o5))) (E FI J) (by decide +kernel)
-lemma FO:T lP aV 9 nd:=rootFree_of_subRefuteFrom _ (Z (I (F (F o7))) w8)
-lemma y4:X pZ az 7:=U _ (G (I (F o7))) (Z (I (H (G o4))) yr)
-lemma FM:T lP az 9 oA:=N (H (I (F o7))) (E y4 J) (by decide +kernel)
-lemma y6:X rY ac 4:=U _ (F (I (F o7))) (Z (H (G (H o7))) xh)
-lemma BO:X AQ aB 6:=U _ (I (I (F o7))) (Z (I (G (F o6))) yX)
-lemma FJ:X ty aB 6:=U _ (G (G (I o7))) (Z (I (G (F o6))) yX)
-lemma BN:X vq af 7:=U _ (H (G (I o7))) (Z (F (F (H o6))) yW)
-lemma BP:X 31138631709 ac 7:=U _ (F (G (I o7))) (Z (I (G (I o7))) BN)
-lemma y5:X pH ac 6:=O (G (H (I o7))) J (by decide +kernel)
-lemma BQ:X vr ac 6:=U _ (H (H (I o7))) (Z (F (H (I o7))) y5)
-lemma FK:T lP aB 9 n0:=N (I (H (I o7))) (E (Z (G (F (I o7))) y6) (E BO (E FJ (E (Z (G (F (I o7))) BP) (E (Z (G (F (I o7))) BQ) J))))) (by decide +kernel)
-lemma wt:X uB INP_ALL 7:=U _ (H (F (I o7))) (Y 2957 wo)
-lemma t7:X rC INP_ALL 7:=U _ (F (F (I o7))) (Y 2951 wt)
-lemma u4:X rc INP_ALL 7:=U _ (I (F (I o7))) (Y 2899 t7)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o8:((((((((((chkTr (unpackSw rd) r7 rc INP_ALL dX)&&(chkTr (unpackSw rT) nG r7 INP_ALL c4))&&(chkTr (unpackSw 0x55050f58e4d15d248d25020f2911ce2d218d10240e71a8a0) 114716 q0 ac aL))&&(checkNodeS lP ql pT lx nf 9586785 9 gr))&&((((ac.all (fun a=>a==lF||aB.contains a))&&(ac.all (fun a=>a==lQ||az.contains a)))&&(n0.all (fun r=>[lQ,l5,lV].contains r)))&&(ac.all (fun a=>a==l5||aV.contains a))))&&((((ac.all (fun a=>a==lV||aA.contains a))&&(chkTr (unpackSw 0x35340738145f3d94d658a5044995e255c65c7086827601ca2052e30441617e2) sH lP ag dY))&&(dY.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x48202060e19431a7885a010871a28240e8944c60646521d835e7cc5030a168f2215440e26d0262) re sH al cy)))&&((((cy.all (fun a=>ag.contains a))&&(chkTr (unpackSw 0x69e08620c518392824) ud th ae bO))&&(chkTr (unpackSw 0x71e59828c1064128a4) ue qg ae bp))&&(checkNodeS qQ 872415569 16780324 os mn 2305920219361 8 gt)))&&(((((((chkTr (unpackSw 0x50849a5e058254e68775f7016cd80c88685238a404283) oL qQ ag bi)&&(bi.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x6d07111884940027a060e31a75268f) vs oL al dZ))&&(dZ.all (fun a=>ag.contains a)))&&((((chkTr (unpackSw 0x1d42152972d8193256) pW vs al d0)&&(d0.all (fun a=>al.contains a)))&&(checkNodeS lI p0 p3 lx 32 32 9 c5))&&(checkNodeS lZ oM oN lt pp pp 10 gu)))&&((((aQ.all (fun a=>al.contains a))&&(checkNodeS lI p0 p3 lx 32 32 9 cp))&&(chkTr (unpackSw 0x6541e008669822451e80c39210171329f59988740d0046161a249c78a3106d6262) ps oW aF ci))&&(checkNodeS lI p0 p3 lx 32 33 9 d1)))&&((((checkNodeS lI p0 p3 lx 32 32 9 d2)&&(chkTr (unpackSw qI) vt uB INP_ALL dW))&&(chkTr (unpackSw 0x2cb8e34515d775d145) qy vt INP_ALL gv))&&(chkTr (unpackSw rV) oK qy INP_ALL gw))))&&(((((((chkTr (unpackSw r8) 5767190 q0 ad aL)&&(checkNodeS lI p0 p3 lx nl 596265249 9 gx))&&(ad.all (fun a=>a==lQ||au.contains a)))&&(lC.all (fun r=>oB.contains r)))&&((((ad.all (fun a=>a==l5||aF.contains a))&&(lH.all (fun r=>sN.contains r)))&&(ad.all (fun a=>a==lV||ap.contains a)))&&(mL.all (fun r=>t0.contains r))))&&((((ad.all (fun a=>a==mt||aQ.contains a))&&(chkTr (unpackSw 0x34341531b4493e14c549d5cb5636417476df1c62640e0) lI lI af bQ))&&(bQ.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x2566d02977111944880027a060e31a2d875221568f) re vl af d3)))&&((((d3.all (fun a=>af.contains a))&&(checkNodeS lZ oM oN lt pp pp 10 gy))&&(checkNodeS mH r9 sc mk 32 33 9 dU))&&(chkTr (unpackSw 0x35a14345b74f8e15d52c93dc31941d) nZ qt aG bu))))&&(((((((checkNodeS mH r9 sc mk 32 33 9 gz)&&(chkTr (unpackSw 0xd924d6c15473df85305d1d16454cb3637d72a359101b18f60348932179509e21268650c3a4818) sd D9 aX d4))&&(d4.all (fun a=>an.contains a)))&&(checkNodeS mH r9 sc mk qH 137378 9 gA))&&((((aX.all (fun a=>ah.contains a))&&(aX.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x10359528971b40f8a1) tz qu ah bG))&&(chkTr (unpackSw rT) pZ nZ ah bd)))&&((((checkNodeS mH r9 sc mk lG 37120788644 9 gB)&&(ah.all (fun a=>a==63||aX.contains a)))&&(ah.all (fun a=>a==mi||aG.contains a)))&&(nS.all (fun r=>[mi,nr].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma up:X r7 INP_ALL 7:=U _ (G (G (G o8))) (Y 2930 u4)
-lemma u5:X nG INP_ALL 7:=U _ (H (G (G o8))) (Y 1849 up)
-lemma y7:X 114716 ac 4:=U _ (F (G (G o8))) (Z (G (F (G o3))) t5)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma FL:T lP ac 9 lN:=N (I (G (G o8))) (E (Y 4091 u5) (E BP (E y7 (E y6 J)))) (by decide +kernel)
-lemma FN:T lP ac 9 n0:=B lF (G (H (G o8))) FK FL
-lemma FP:T lP ac 9 oA:=B lQ (H (H (G o8))) FM (rootFree_reqMono (F (H (G o8))) FN)
-lemma FR:T lP ac 9 nd:=B l5 (I (H (G o8))) FO FP
-lemma FT:T lP ac 9 []:=B lV (G (F (G o8))) FQ FR
-lemma wu:X lP ac 9:=subRefuteFrom_of_rootFree FT
-lemma xk:X sH ag 9:=U _ (H (F (G o8))) (Z (F (F (G o8))) wu)
-lemma FU:X re al 9:=U _ (I (F (G o8))) (Z (G (I (G o8))) xk)
-lemma y8:X ud ae 4:=U _ (H (I (G o8))) (Z (H (G (F o7))) wr)
-lemma y9:X ue ae 4:=U _ (F (I (G o8))) (Z (F (H (G o3))) wW)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma xl:X qQ ae 8:=O (I (I (G o8))) (E wh (E wr (E y8 (E wj (E y9 (E wW (E uT J))))))) (by decide +kernel)
-lemma zd:X oL ag 8:=U _ (G (G (H o8))) (Z (H (G (H o8))) xl)
-lemma BR:X vs al 8:=U _ (F (G (H o8))) (Z (I (G (H o8))) zd)
-lemma xm:X pW al 8:=U _ (G (H (H o8))) (Z (H (H (H o8))) BR)
-lemma ze:X lI al 9:=O (F (H (H o8))) (E xm J) (by decide +kernel)
-lemma He:T lZ al 10 []:=N (I (H (H o8))) (E FU (E ze J)) (by decide +kernel)
-lemma F1:T lI aQ 9 []:=rootFree_of_subRefuteFrom _ (Z (G (F (H o8))) ze)
-lemma FZ:T lI ap 9 qK:=N (H (F (H o8))) (E uY J) (by decide +kernel)
-lemma BS:X ps aF 7:=U _ (F (F (H o8))) (Z (H (G (H o2))) wk)
-lemma FX:T lI aF 9 mL:=N (I (F (H o8))) (E BS J) (by decide +kernel)
-lemma FV:T lI au 9 lH:=N (G (I (H o8))) (E yK J) (by decide +kernel)
-lemma zf:X vt INP_ALL 7:=U _ (H (I (H o8))) (Y 2951 wt)
-lemma zg:X qy INP_ALL 7:=U _ (F (I (H o8))) (Y 2982 zf)
-lemma zh:X oK INP_ALL 7:=U _ (I (I (H o8))) (Y 1958 zg)
-lemma BT:X 5767190 ad 4:=U _ (G (G (F o8))) (Z (G (F (G o3))) t5)
-lemma FW:T lI ad 9 lC:=N (H (G (F o8))) (E (Y 4087 zh) (E t5 (E BT (E uG (E (Y 4087 yM) J))))) (by decide +kernel)
-lemma FY:T lI ad 9 lH:=B lQ (F (G (F o8))) FV (rootFree_reqMono (I (G (F o8))) FW)
-lemma F0:T lI ad 9 mL:=B l5 (G (H (F o8))) FX (rootFree_reqMono (H (H (F o8))) FY)
-lemma F2:T lI ad 9 qK:=B lV (F (H (F o8))) FZ (rootFree_reqMono (I (H (F o8))) F0)
-lemma F3:T lI ad 9 []:=B mt (G (F (F o8))) F1 F2
-lemma uJ:X lI ad 9:=subRefuteFrom_of_rootFree F3
-lemma xn:X lI af 9:=U _ (H (F (F o8))) (Z (F (F (F o8))) uJ)
-lemma F4:X re af 9:=U _ (I (F (F o8))) (Z (G (I (F o8))) wp)
-lemma Hc:T lZ af 10 qK:=N (H (I (F o8))) (E xn (E F4 J)) (by decide +kernel)
-lemma Gd:T mH az 9 []:=N (F (I (F o8))) (E y4 J) (by decide +kernel)
-lemma F5:X nZ aG 7:=U _ (I (I (F o8))) (Z (I (H (G o4))) yr)
-lemma Gb:T mH aG 9 ry:=N (G (G (I o8))) (E F5 J) (by decide +kernel)
-lemma F6:X sd aX 7:=U _ (H (G (I o8))) (Z (F (G (I o8))) A3)
-lemma F9:T mH aX 9 nS:=N (I (G (I o8))) (E (Z (G (H (I o8))) u0) (E (Z (H (H (I o8))) wX) (E F6 J))) (by decide +kernel)
-lemma F7:X tz ah 4:=U _ (F (H (I o8))) (Z (G (F (G o5))) w9)
-lemma F8:X pZ ah 6:=U _ (I (H (I o8))) (Z (H (F (G o6))) u0)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ga:T mH ah 9 uC:=N (G (F (I o8))) (E w9 (E u0 (E uZ (E F7 (E AY (E F8 J)))))) (by decide +kernel)
-lemma Gc:T mH ah 9 nS:=B 63 (H (F (I o8))) F9 Ga
-lemma Ge:T mH ah 9 ry:=B mi (F (F (I o8))) Gb (rootFree_reqMono (I (F (I o8))) Gc)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma o9:((((((((((ah.all (fun a=>a==nr||az.contains a))&&(chkTr (unpackSw 0x5d7d11cb3636454d70de85224c3e46c655808682420c39269e51801e79218c324606498) ou mH ai bY))&&(bY.all (fun a=>ah.contains a)))&&(chkTr (unpackSw r5) mH ou aq bl))&&((((bl.all (fun a=>ai.contains a))&&(chkTr (unpackSw s5) ti qn ak d5))&&(d5.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x8d88138567958977d420715e0990dc01b11d05a38d) oL ti ae d6)))&&((((d6.all (fun a=>ak.contains a))&&(chkTr (unpackSw 0x5e34914dd50554b7927de80684c60e6826c82912d218d1ce20124d310384004) qA oL al cz))&&(cz.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x4f34365b7e14d51c915044475c8e25d62ca01130561d7a349718b) AR qA aq bR)))&&((((bR.all (fun a=>al.contains a))&&(checkNodeS lZ oM oN lt pp 2144 10 gC))&&(chkTr (unpackSw 0x54950a5884cb5cc4872432042821c52c61810c31023e13a242036346431f6db71a) tA pZ aU cg))&&(cg.all (fun a=>az.contains a))))&&(((((((checkNodeS lI p0 p3 lx 32 33 9 gD)&&(aW.all (fun a=>al.contains a)))&&(checkNodeS lI p0 p3 lx 32 33 9 dt))&&(chkTr (unpackSw p7) tB pU INP_ALL dy))&&((((chkTr (unpackSw px) pv tB INP_ALL d7)&&(chkTr (unpackSw 0x1812838a171b10959540f1c22c6244) tC pv INP_ALL gE))&&(chkTr (unpackSw 0x47a268f75264e6106cd71149618a) pZ tC INP_ALL d8))&&(chkTr (unpackSw 0xa116406001f0e21236957586546136d6717) tA rt ao b8)))&&((((checkNodeS lI p0 p3 lx nl 562710754 9 gF)&&(ao.all (fun a=>a==mt||aW.contains a)))&&(chkTr (unpackSw 0x56351158b4c55cb49d26421228c1c619e0e008e10601a3e141231b6df71e8a4) py lI ah d9))&&(d9.all (fun a=>ao.contains a))))&&((((chkTr (unpackSw 0x1d41932d8256215297) lI py ah ea)&&(ea.all (fun a=>ah.contains a)))&&(checkNodeS lZ oM oN lt pp pp 10 gG))&&(chkTr (unpackSw 0x2972152d81d319425671168f75264d60e6d04173954583543133d60417df) s6 qQ ac bi))))&&(((((((chkTr (unpackSw 0x3434023853014443c64c55835024815c654465b71b75c1c92892ca1447e18a18e2) AR s6 ak cA)&&(cA.all (fun a=>ac.contains a)))&&(checkNodeS lZ oM oN lt 32 33 10 eb))&&(chkTr (unpackSw 0xdd55a25e3d985b5822864018831d83537d522439f447) nZ nZ ae bd))&&((((checkNodeS qo 838861011 16780320 qS pp 2208 7 gH)&&(chkTr (unpackSw 0x2a32242e11e01a225f69e61c4233a146436031f3e25a35245e14e04a255f086004) 32715571230 qo ae bS))&&(bS.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x861061991da21e25c29b2dd3924124994da51d55c59e5db8248a4) qi 58254 INP_ALL dC)))&&((((chkTr (unpackSw 0x75b1435d544f2c98e1) rt qi INP_ALL gI)&&(checkNodeS pH 605179905 25428004 os 32 32 6 gJ))&&(chkTr (unpackSw l3) Ef pH INP_ALL c6))&&(chkTr (unpackSw 0x61c49618a0043107a2) sE Ef INP_ALL gK)))&&((((chkTr (unpackSw 0x8c68038447858817c22de21b25c19d2991da497311) td tx INP_ALL dA)&&(checkNodeS Eg 102236170 136314884 tS 0 0 4 []))&&(checkNodeS Eh 370671642 140509188 qS pp 2144 6 gL))&&(chkTr (unpackSw pL) qP Eh INP_ALL gM))))&&(((((((chkTr (unpackSw qa) sZ qP INP_ALL ec)&&(chkTr (unpackSw 0x28c2081c771268e75164d60f6d038d34d5865025c54c14835440810418a48207df) sI sZ INP_ALL ed))&&(chkTr (unpackSw p8) qo sI INP_ALL gN))&&(chkTr (unpackSw 0x2e419f2621e02a3221) vu qo INP_ALL ee))&&((((chkTr (unpackSw vv) vw vu INP_ALL gO)&&(chkTr (unpackSw 0x14e11a0e00140887516e361768b8d079680a31838c507) sd vw INP_ALL gP))&&(chkTr (unpackSw 0x5d7d11cb3636454d70db84f2493e16c355501978d15e8d2) vx sd INP_ALL bl))&&(chkTr (unpackSw 0x4e008669e20c5248183925a349f562) uf vx INP_ALL bY)))&&((((chkTr (unpackSw sX) Ei uf INP_ALL ef)&&(checkNodeS 3146508 1048840 2097668 511 0 0 3 []))&&(chkTr (unpackSw 0x55c50459c4ca5d04a22592012a21c72cd19f0de08611004d1520243db39241e3643216dd6626237df) tf 3146508 INP_ALL gQ))&&(chkTr (unpackSw 0x15c11d0de05a01b0998e27a145030f5d64952ca189) 738197548 tf INP_ALL gR)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Gf:T mH ah 9 []:=B nr (G (G (G o9))) Gd Ge
-lemma zi:X mH ah 9:=subRefuteFrom_of_rootFree Gf
-lemma xo:X ou ai 9:=U _ (H (G (G o9))) (Z (F (G (G o9))) zi)
-lemma Gg:X mH aq 9:=U _ (I (G (G o9))) (Z (G (H (G o9))) xo)
-lemma xp:X ti ak 8:=U _ (H (H (G o9))) (Z (F (H (G o9))) BD)
-lemma xq:X oL ae 8:=U _ (I (H (G o9))) (Z (G (F (G o9))) xp)
-lemma xr:X qA al 8:=U _ (H (F (G o9))) (Z (F (F (G o9))) xq)
-lemma Gh:X AR aq 8:=U _ (I (F (G o9))) (Z (G (I (G o9))) xr)
-lemma Ha:T lZ aq 10 mL:=N (H (I (G o9))) (E Gg (E Gh J)) (by decide +kernel)
-lemma Gr:T lI aw 9 []:=rootFree_of_subRefuteFrom _ (Z (F (G (G o6))) xn)
-lemma Gi:X tA aU 7:=U _ (F (I (G o9))) (Z (I (I (G o9))) y4)
-lemma Gp:T lI aU 9 nd:=N (G (G (H o9))) (E Gi J) (by decide +kernel)
-lemma Gn:T lI aW 9 oA:=rootFree_of_subRefuteFrom _ (Z (H (G (H o9))) ze)
-lemma Gl:T lI aM 9 lH:=N (F (G (H o9))) (E Bl J) (by decide +kernel)
-lemma zj:X tB INP_ALL 5:=U _ (I (G (H o9))) (Y 2476 Bp)
-lemma Gj:X pv INP_ALL 5:=U _ (G (H (H o9))) (Y 2418 zj)
-lemma zk:X tC INP_ALL 5:=U _ (H (H (H o9))) (Y 1394 Gj)
-lemma zl:X pZ INP_ALL 5:=U _ (F (H (H o9))) (Y 1393 zk)
-lemma Gk:X tA ao 6:=U _ (I (H (H o9))) (Z (I (I (F o3))) wX)
-lemma Gm:T lI ao 9 lC:=N (G (F (H o9))) (E yO (E (Y 4063 zl) (E BL (E Gk (E yQ J))))) (by decide +kernel)
-lemma Go:T lI ao 9 lH:=B lQ (G (G (F o5))) Gl (rootFree_reqMono (I (G (F o8))) Gm)
-lemma Gq:T lI ao 9 oA:=B mt (H (F (H o9))) Gn Go
-lemma Gs:T lI ao 9 nd:=B l5 (H (I (H o5))) Gp Gq
-lemma Gt:T lI ao 9 []:=B lV (I (F (H o5))) Gr Gs
-lemma xt:X lI ao 9:=subRefuteFrom_of_rootFree Gt
-lemma zm:X py ah 9:=U _ (F (F (H o9))) (Z (I (F (H o9))) xt)
-lemma zn:X lI ah 9:=U _ (G (I (H o9))) (Z (H (I (H o9))) zm)
-lemma G8:T lZ ah 10 lH:=N (F (I (H o9))) (E zi (E zn J)) (by decide +kernel)
-lemma zo:X s6 ac 8:=U _ (I (I (H o9))) (Z (H (G (H o8))) xl)
-lemma zp:X AR ak 8:=U _ (G (G (F o9))) (Z (H (G (F o9))) zo)
-lemma G6:T lZ ak 10 lC:=N (F (G (F o9))) (E zp J) (by decide +kernel)
-lemma GS:X nZ ae 6:=U _ (I (G (F o9))) (Z (H (F (G o6))) u0)
-lemma xu:X qo ae 7:=O (G (H (F o9))) (E wh (E wc J)) (by decide +kernel)
-lemma GT:X 32715571230 ae 7:=U _ (H (H (F o9))) (Z (F (H (F o9))) xu)
-lemma zq:X qi INP_ALL 5:=U _ (I (H (F o9))) (Y 903 yE)
-lemma zv:X rt INP_ALL 5:=U _ (G (F (F o9))) (Y 2709 zq)
-lemma xv:X pH INP_ALL 6:=O (H (F (F o9))) (E um J) (by decide +kernel)
-lemma wv:X Ef INP_ALL 6:=U _ (F (F (F o9))) (Y 2397 xv)
-lemma xx:X sE INP_ALL 6:=U _ (I (F (F o9))) (Y 2521 wv)
-lemma Gu:X td INP_ALL 5:=U _ (G (I (F o9))) (Y 874 yC)
-lemma BU:X Eg INP_ALL 4:=O (H (I (F o9))) J (by decide +kernel)
-lemma Gv:X Eh INP_ALL 6:=O (F (I (F o9))) (E Gu (E BU J)) (by decide +kernel)
-lemma BV:X qP INP_ALL 6:=U _ (I (I (F o9))) (Y 1945 Gv)
-lemma zr:X sZ INP_ALL 6:=U _ (G (G (I o9))) (Y 1500 BV)
-lemma BW:X sI INP_ALL 6:=U _ (H (G (I o9))) (Y 1486 zr)
-lemma zt:X qo INP_ALL 6:=U _ (F (G (I o9))) (Y 2515 BW)
-lemma BX:X vu INP_ALL 6:=U _ (I (G (I o9))) (Y 3283 zt)
-lemma Gw:X vw INP_ALL 6:=U _ (G (H (I o9))) (Y 3313 BX)
-lemma BY:X sd INP_ALL 6:=U _ (H (H (I o9))) (Y 3761 Gw)
-lemma zu:X vx INP_ALL 6:=U _ (F (H (I o9))) (Y 1717 BY)
-lemma xw:X uf INP_ALL 6:=U _ (I (H (I o9))) (Y 1461 zu)
-lemma xy:X Ei INP_ALL 6:=U _ (G (F (I o9))) (Y 3229 xw)
-lemma Gx:X 3146508 INP_ALL 3:=O (H (F (I o9))) J (by decide +kernel)
-lemma Gy:X tf INP_ALL 3:=U _ (F (F (I o9))) (Y 779 Gx)
-lemma GA:X 738197548 INP_ALL 3:=U _ (I (F (I o9))) (Y 2641 Gy)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pa:((((((((((chkTr (unpackSw pL) Ej Eg INP_ALL gS)&&(chkTr (unpackSw 0x41439a3024483e04da59551b4835c956164870969e60674c6e428c1852631030860df8a1824) 637689894 Ej INP_ALL gT))&&(checkNodeS Ek 637681674 134258724 os pp 2146 6 gU))&&(checkNodeS qm 639254538 144744484 lx mn 2303738914976 8 gV))&&((((chkTr (unpackSw 0x59871e41212488628c0a10600e201f) re qm INP_ALL c7)&&(chkTr (unpackSw vj) 4792338 74898 ad cB))&&(cB.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x19f1e02212622a32e4) tD qn ad a3)))&&((((chkTr (unpackSw r4) vy tD ad cC)&&(cC.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x8097c87878cc88b84a) El vy ad eg))&&(eg.all (fun a=>ad.contains a))))&&((((chkTr (unpackSw vz) tj El ad cD)&&(cD.all (fun a=>ad.contains a)))&&(checkNodeS nK tk tY mk qH 133347 8 gW))&&(chkTr (unpackSw 0x5a15944d7418df5d32c711d0dc09b) ol tR INP_ALL dD)))&&(((((((chkTr (unpackSw 0x2475530cd85f6d93c111104e15208f) rX pu ag a4)&&(chkTr (unpackSw 0x31d79a19b49c01e88e28f5901121e14e206450a08c0d8) uc rX ae eh))&&(eh.all (fun a=>ag.contains a)))&&(checkNodeS nK tk tY mk nl 562968802 8 gX))&&((((chkTr (unpackSw 0xc52426c65413c384504b64c4c73497cb11d28c71e59941b88601961831579809b692812764) Em pu ak a4)&&(chkTr (unpackSw 0xc10416d965985f7df3cd34d5534d32471c7) ud Em ak ei))&&(ei.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x7056835d374144d1598df2c76425536d93cd0c185f247601) 323825683 uf INP_ALL ef)))&&((((checkNodeS nK tk tY mk nf 8796322 8 gY)&&(chkTr (unpackSw 0x44d5d37416066c46836427052c61812442031c22851418df) tR ol ac a2))&&(chkTr (unpackSw 0x3124986427056836067416c41c22852031812c62440067a4) tV qM ac bs))&&(checkNodeS nK tk tY mk pp uD 8 gZ)))&&((((checkNodeS pF 302059712 16786432 tS 0 0 5 [])&&(chkTr (unpackSw vA) pE pF INP_ALL a3))&&(chkTr (unpackSw vz) ny pE INP_ALL cD))&&(checkNodeS nK tk tY mk nl 562440354 8 g0))))&&(((((((INP_ALL.all (fun a=>a==nr||ac.contains a))&&(qd.all (fun r=>[nr,63,mR,mi].contains r)))&&(INP_ALL.all (fun a=>a==63||ak.contains a)))&&(INP_ALL.all (fun a=>a==mi||ae.contains a)))&&((((qf.all (fun r=>[mi,mR].contains r))&&(INP_ALL.all (fun a=>a==mR||ad.contains a)))&&(chkTr (unpackSw l3) 10385895 nK INP_ALL g1))&&(chkTr (unpackSw 0x4513d15d755775d6dd2cb24b16301f0e40a10601228e2863) vB 10385895 INP_ALL g2)))&&((((chkTr (unpackSw 0x31f49942289028a59c7161043617cf1c94db6550434645de) vC vB INP_ALL g3)&&(chkTr (unpackSw 0x7586956136547176d6) vD vC INP_ALL g4))&&(chkTr (unpackSw vE) 3994575 vD INP_ALL c8))&&(chkTr (unpackSw 0x55c51b59d4da5de499) En 3994575 INP_ALL g5)))&&((((chkTr (unpackSw 0x64874c6896ca00531160b7a349719d) Eo En INP_ALL g6)&&(chkTr (unpackSw 0x2561d42971932152d8) 511303710 Eo INP_ALL g7))&&(chkTr (unpackSw 0x25c1da1992de21b29d3dc35a31945e39b41d55c4da4995de51b59d) tz rb ae bh))&&(chkTr (unpackSw 0xda25955b3de85d1c14c33467c529f5a142448930c398) qu pu ae a4))))&&(((((((chkTr (unpackSw 0x61c00418a4963107a2) 469762076 th ae bO)&&(checkNodeS lZ oM oN lt oF 0x8e59658618a3 10 g8))&&(checkNodeS lZ oM oN lt 32 32 10 cE))&&(chkTr (unpackSw 0x51b4d949a5de59d55c68f64d60e7527116d07df38934730844c40b3ca041) pW oL ac cz))&&((((checkNodeS lZ oM oN lt 32 33 10 c5)&&(chkTr (unpackSw 0x69d0a339120580b5170601e061d00b3111a37854970e22621642e4) pX rt INP_ALL g9))&&(chkTr (unpackSw 0x1038a128940f71b595) 15267323904 pX INP_ALL ej))&&(chkTr (unpackSw 0x8602480c23ce6da554) 23622410262 pZ INP_ALL hk)))&&((((checkNodeS mH r9 sc mk lG vF 8 hB)&&(checkNodeS vG 9663811584 34370519040 rP 0 0 4 []))&&(chkTr (unpackSw 0x8540d36d82553d779a49801961e19b31d8ce5d715d7522cf4518a059411a70e2a14207c264e1c380309b68f) Ep vG INP_ALL hC))&&(checkNodeS lZ oM oN lt oY 0x9649249228a2861 10 hE)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Gz:X Ej INP_ALL 4:=U _ (G (G (G pa))) (Y 921 BU)
-lemma GB:X 637689894 INP_ALL 4:=U _ (H (G (G pa))) (Y 476 Gz)
-lemma BZ:X Ek INP_ALL 6:=O (F (G (G pa))) (E GA (E GB J)) (by decide +kernel)
-lemma zw:X qm INP_ALL 8:=O (I (G (G pa))) (E wo (E un (E zv (E zq (E xx (E xy (E BZ J))))))) (by decide +kernel)
-lemma GU:X re INP_ALL 8:=U _ (G (H (G pa))) (Y 2973 zw)
-lemma B0:X 4792338 ad 4:=U _ (H (H (G pa))) (Z (F (H (G pa))) xj)
-lemma zx:X tD ad 7:=U _ (I (H (G pa))) (Z (G (H (I o5))) uI)
-lemma GC:X vy ad 7:=U _ (G (F (G pa))) (Z (H (F (G pa))) zx)
-lemma zy:X El ad 7:=U _ (F (F (G pa))) (Z (I (F (G pa))) GC)
-lemma ww:X tj ad 7:=U _ (G (I (G pa))) (Z (H (I (G pa))) zy)
-lemma GN:T nK ad 8 []:=N (F (I (G pa))) (E B0 (E xd (E ww J))) (by decide +kernel)
-lemma GE:X ol INP_ALL 5:=U _ (I (I (G pa))) (Y 2253 uo)
-lemma GD:X rX ag 4:=U _ (G (G (H pa))) (Z (I (F (I o5))) uZ)
-lemma B1:X uc ae 4:=U _ (H (G (H pa))) (Z (F (G (H pa))) GD)
-lemma GK:T nK ae 8 nN:=N (I (G (H pa))) (E (Y 4079 GE) (E B1 (E y8 (E yi (E (Y 4079 xw) J))))) (by decide +kernel)
-lemma B2:X Em ak 4:=U _ (G (H (H pa))) (Z (I (F (I o5))) uZ)
-lemma GF:X ud ak 4:=U _ (H (H (H pa))) (Z (F (H (H pa))) B2)
-lemma B3:X 323825683 INP_ALL 6:=U _ (I (H (H pa))) (Y 3229 xw)
-lemma GI:T nK ak 8 qf:=N (G (F (H pa))) (E (Y 4094 yH) (E (Y 4094 uo) (E GF (E (Y 4094 B3) J)))) (by decide +kernel)
-lemma B4:X tR ac 6:=U _ (H (F (H pa))) (Z (H (F (F o3))) we)
-lemma zz:X tV ac 6:=U _ (F (F (H pa))) (Z (I (F (F o3))) wf)
-lemma GG:T nK ac 8 ro:=N (I (F (H pa))) (E B4 (E zz J)) (by decide +kernel)
-lemma wx:X pF INP_ALL 5:=O (G (I (H pa))) J (by decide +kernel)
-lemma xz:X pE INP_ALL 5:=U _ (H (I (H pa))) (Y 1238 wx)
-lemma wy:X ny INP_ALL 5:=U _ (F (I (H pa))) (Y 2262 xz)
-lemma GH:T nK INP_ALL 8 qd:=N (I (I (H pa))) (E yH (E wy (E yF (E xw (E B3 J))))) (by decide +kernel)
-lemma GJ:T nK INP_ALL 8 ro:=B nr (G (G (F pa))) GG (rootFree_reqMono (H (G (F pa))) GH)
-lemma GM:T nK INP_ALL 8 qf:=B 63 (F (G (F pa))) GI GJ
-lemma GP:T nK INP_ALL 8 nN:=B mi (I (G (F pa))) GK (rootFree_reqMono (G (H (F pa))) GM)
-lemma GQ:T nK INP_ALL 8 []:=B mR (H (H (F pa))) GN GP
-lemma zA:X nK INP_ALL 8:=subRefuteFrom_of_rootFree GQ
-lemma xA:X 10385895 INP_ALL 8:=U _ (F (H (F pa))) (Y 3293 zA)
-lemma xB:X vB INP_ALL 8:=U _ (I (H (F pa))) (Y 2511 xA)
-lemma GR:X vC INP_ALL 8:=U _ (G (F (F pa))) (Y 1518 xB)
-lemma zB:X vD INP_ALL 8:=U _ (H (F (F pa))) (Y 1014 GR)
-lemma wz:X 3994575 INP_ALL 8:=U _ (F (F (F pa))) (Y 1006 zB)
-lemma zC:X En INP_ALL 8:=U _ (I (F (F pa))) (Y 975 wz)
-lemma B5:X Eo INP_ALL 8:=U _ (G (I (F pa))) (Y 983 zC)
-lemma wB:X 511303710 INP_ALL 8:=U _ (H (I (F pa))) (Y 1943 B5)
-lemma GV:X tz ae 4:=U _ (F (I (F pa))) (Z (H (G (H o7))) xh)
-lemma GW:X qu ae 4:=U _ (I (I (F pa))) (Z (I (F (I o5))) uZ)
-lemma GX:X 469762076 ae 4:=U _ (G (G (I pa))) (Z (H (G (F o7))) wr)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma G4:T lZ ae 10 od:=N (H (G (I pa))) (E GS (E GT (E (Y 4079 GU) (E (Y 4079 wB) (E GV (E GW (E GX (E (Y 4079 zu) J)))))))) (by decide +kernel)
-lemma G2:T lZ ad 10 mF:=N (F (G (I pa))) (E uJ J) (by decide +kernel)
-lemma G0:T lZ ao 10 ms:=N (F (G (I pa))) (E xt J) (by decide +kernel)
-lemma B6:X pW ac 8:=U _ (I (G (I pa))) (Z (F (F (G o9))) xq)
-lemma GY:T lZ ac 10 mb:=N (G (H (I pa))) (E B6 J) (by decide +kernel)
-lemma zD:X pX INP_ALL 5:=U _ (H (H (I pa))) (Y 917 zv)
-lemma B7:X 15267323904 INP_ALL 5:=U _ (F (H (I pa))) (Y 1716 zD)
-lemma zE:X 23622410262 INP_ALL 5:=U _ (I (H (I pa))) (Y 1829 zl)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma zF:X mH INP_ALL 8:=O (G (F (I pa))) (E zl (E B7 (E zE (E zv (E BY (E zu J)))))) (by decide +kernel)
-lemma B8:X vG INP_ALL 4:=O (H (F (I pa))) J (by decide +kernel)
-lemma B9:X Ep INP_ALL 4:=U _ (F (F (I pa))) (Y 2668 B8)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma GZ:T lZ INP_ALL 10 mG:=N (I (F (I pa))) (E zF (E wB (E zh (E u5 (E up (E yI (E zD (E zE (E B7 (E B9 J)))))))))) (by decide +kernel)
-abbrev zH:List St:=(Rq mo q7 hO af o1 l6 0x20820820820820820820820 0x269e79e39249658a28a28a2 12).flatMap (kidsL mo l6 0x20820820820820820820820 11)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Hm:(Rq mo q7 hO af o1 l6 0x20820820820820820820820 0x269e79e39249658a28a28a2 12).all (fun s=>!isGoalW q7 s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Hl:(zH.take 8).all (Fn mo q7 q8 l6 0x20820820820820820820820 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Hk:(zH.drop 8).all (Fn mo q7 q8 l6 0x20820820820820820820820 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pb:((((((((((mG.all (fun r=>[nr,63,mR,mi,mq,mt,l5,lQ,lV].contains r))&&(INP_ALL.all (fun a=>a==mq||ao.contains a)))&&(mb.all (fun r=>[mq,63,mR,mi,mt,l5,lQ,lV].contains r)))&&(ms.all (fun r=>[mR,63,mi,mt,l5,lQ,lV].contains r)))&&((((mF.all (fun r=>[mi,63,mt,l5,lQ,lV].contains r))&&(INP_ALL.all (fun a=>a==lQ||ah.contains a)))&&(INP_ALL.all (fun a=>a==l5||aq.contains a)))&&(INP_ALL.all (fun a=>a==lV||af.contains a))))&&((((INP_ALL.all (fun a=>a==mt||al.contains a))&&(chkTr (unpackSw vH) 32715696030 lZ INP_ALL hG))&&(checkNodeS mo q7 q8 l6 nf 8800548 12 hH))&&(chkTr (unpackSw 0x4c85cc50954a48758b) py lI af ek)))&&((((ek.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x417df1c735964d4d33dc41d39b45e) tE py af el))&&(el.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x4565d1d14d77e334b20f2d218d250) lU lU af cx)))&&(((((((chkTr (unpackSw vI) pV r7 INP_ALL c4)&&(chkTr (unpackSw 0x58b50954a4875cc4c8) q9 nG INP_ALL hI))&&(chkTr (unpackSw 0x69a3823433c4446405301208514820) 117440519 sx ae bZ))&&(checkNodeS qR 370757651 21241860 n7 nf 9320675 8 hJ))&&((((chkTr (unpackSw 0x4493153e134341b5c755f4c159974b6e36452641c60e0) qR qR af em)&&(em.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0xdc56205a4e011d5a301b1896034a130f79515e5e4) q1 qR af bT))&&(bT.all (fun a=>af.contains a))))&&((((chkTr (unpackSw 0xc524b6e35573d185d66061f6a1764) pu pu af a4)&&(checkNodeS mo q7 q8 l6 0x20820820820820820820820 0x269e79e39249658a28a28a2 12 hO))&&(af.all (fun a=>a==mi||aK.contains a)))&&(o1.all (fun r=>[mi,63,rR,nr,mq].contains r))))&&((((af.all (fun a=>a==rR||aJ.contains a))&&(oT.all (fun r=>[rR,63,nr,mq].contains r)))&&(af.all (fun a=>a==63||aI.contains a)))&&(af.all (fun a=>a==mq||aw.contains a)))))&&(((((((qx.all (fun r=>[mq,nr].contains r))&&(af.all (fun a=>a==nr||aA.contains a)))&&(chkKill mo 12 14 aK))&&(aK.all (fun a=>af.contains a)))&&((((chkTr (unpackSw 0x1e02a322119f2e4262) rf oV aD bv)&&(chkTr (unpackSw 0x40f39259551871b69e1e02a122419f2e32620601240a301f1610e2) pv oV aD bv))&&(checkNodeS tF 1946157393 55851355172 lR qH 141474 10 hQ))&&(chkKill tF 10 14 aD)))&&((((chkTr (unpackSw px) 318768320 t9 ae b2)&&(checkNodeS ug 370753554 4202500 134217727 32 34 7 hU))&&(ar.all (fun a=>al.contains a)))&&(chkTr (unpackSw r6) 369190294 ug ar cF)))&&((((cF.all (fun a=>ar.contains a))&&(chkTr (unpackSw 0x3874013d345f3595094875835495e14db20a2842e21dc08416305d8227de69c) 385877463 ug ar cF))&&(checkNodeS lU tg tW qU oY 0x9658a29659658a2 10 hV))&&(ar.all (fun a=>ae.contains a)))))&&(((((((chkKill lU 10 14 ar)&&(checkNodeS mr qp p4 lx 32 33 9 c9))&&(chkTr (unpackSw 0x44931b3cf3953434215ca49c5554c45a27476db64171f2491c62a40c3120861) qO ol aq a2))&&(checkNodeS mr qp p4 lx qH 141540 9 hW))&&((((aS.all (fun a=>ae.contains a))&&(aS.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x8d67847d081c88a75560364f7094864d258c04d107408) qk rU ah a7))&&(chkTr (unpackSw 0x54a3ca4c83485cc44c50938948730758b40b) sF qk ah en)))&&((((en.all (fun a=>ah.contains a))&&(checkNodeS mr qp p4 lx nf 9054371 9 hX))&&(aG.all (fun a=>ae.contains a)))&&(aG.all (fun a=>ah.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma G1:T lZ INP_ALL 10 mb:=B nr (G (G (F pa))) GY (rootFree_reqMono (G (G (G pb))) GZ)
-lemma G3:T lZ INP_ALL 10 ms:=B mq (H (G (G pb))) G0 (rootFree_reqMono (F (G (G pb))) G1)
-lemma G5:T lZ INP_ALL 10 mF:=B mR (H (H (F pa))) G2 (rootFree_reqMono (I (G (G pb))) G3)
-lemma G7:T lZ INP_ALL 10 od:=B mi (I (G (F pa))) G4 (rootFree_reqMono (G (H (G pb))) G5)
-lemma G9:T lZ INP_ALL 10 lC:=B 63 (F (G (F pa))) G6 G7
-lemma Hb:T lZ INP_ALL 10 lH:=B lQ (H (H (G pb))) G8 (rootFree_reqMono (I (G (F o8))) G9)
-lemma Hd:T lZ INP_ALL 10 mL:=B l5 (F (H (G pb))) Ha (rootFree_reqMono (H (H (F o8))) Hb)
-lemma Hf:T lZ INP_ALL 10 qK:=B lV (I (H (G pb))) Hc (rootFree_reqMono (I (H (F o8))) Hd)
-lemma Hg:T lZ INP_ALL 10 []:=B mt (G (F (G pb))) He Hf
-lemma Ca:X lZ INP_ALL 10:=subRefuteFrom_of_rootFree Hg
-lemma xC:X 32715696030 INP_ALL 10:=U _ (H (F (G pb))) (Y 1981 Ca)
-lemma Ho:T mo aK 12 oT:=N (F (F (G pb))) (E Hh (E Cb (E Hi (E (Y 3055 xC) J)))) (by decide +kernel)
-lemma zG:X py af 9:=U _ (I (F (G pb))) (Z (G (I (G pb))) xn)
-lemma Cd:X tE af 9:=U _ (H (I (G pb))) (Z (F (I (G pb))) zG)
-lemma Ce:X lU af 9:=U _ (I (I (G pb))) (Z (H (F (H o7))) y2)
-lemma zI:X pV INP_ALL 7:=U _ (G (G (H pb))) (Y 1849 up)
-lemma Hn:X q9 INP_ALL 7:=U _ (H (G (H pb))) (Y 1837 u5)
-lemma Cc:X 117440519 ae 4:=U _ (F (G (H pb))) (Z (G (H (G o3))) yh)
-lemma Hj:X qR ae 8:=O (I (G (H pb))) (E wr (E Cc (E B1 (E yh J)))) (by decide +kernel)
-lemma wC:X qR af 8:=U _ (G (H (H pb))) (Z (H (H (H pb))) Hj)
-lemma zJ:X q1 af 8:=U _ (F (H (H pb))) (Z (I (H (H pb))) wC)
-lemma Cf:X pu af 4:=U _ (G (F (H pb))) (Z (I (F (I o5))) uZ)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Hp:T mo af 12 o1:=N (H (F (H pb))) (E Bx (E zG (E wp (E Cd (E yZ (E Ce (E uU (E u3 (E (Y 3071 zI) (E (Y 3071 Hn) (E zJ (E Cf (E BC (E yU (E (Y 3071 xc) J))))))))))))))) (expandR mo q7 q8 l6 0x20820820820820820820820 9 (Rq mo q7 hO af o1 l6 0x20820820820820820820820 0x269e79e39249658a28a28a2 12) Hm (all_first zH (Fn mo q7 q8 l6 0x20820820820820820820820 11) 8 Hl Hk))
-lemma Hr:T mo af 12 oT:=B mi (F (F (H pb))) Ho (rootFree_reqMono (I (F (H pb))) Hp)
-lemma Ht:T mo af 12 rB:=B rR (G (I (H pb))) Hq (rootFree_reqMono (H (I (H pb))) Hr)
-lemma Hv:T mo af 12 qx:=B 63 (F (I (H pb))) Hs Ht
-lemma Hx:T mo af 12 ry:=B mq (I (I (H pb))) Hu (rootFree_reqMono (G (G (F pb))) Hv)
-lemma Hy:T mo af 12 []:=B nr (H (G (F pb))) Hw Hx
-lemma u6:X mo af 12:=subRefuteFrom_of_rootFree Hy
-lemma Rs:T lw aK 14 [63,rR,nr,mR,mq,lF,mt,l5,lQ,lG]:=killP (F (G (F pb))) (Z (I (G (F pb))) u6)
-lemma Hz:X rf aD 7:=U _ (G (H (F pb))) (Z (H (F (G o4))) wY)
-lemma HA:X pv aD 7:=U _ (H (H (F pb))) (Z (H (F (G o4))) wY)
-lemma Cg:X tF aD 10:=O (F (H (F pb))) (E Hz (E HA (E yu J))) (by decide +kernel)
-lemma Ru:T lw aD 14 [63,rR,nr,mR,mq,mt,l5,lQ,lV,lG]:=killP (I (H (F pb))) Cg
-lemma Ci:X 318768320 ae 4:=U _ (G (F (F pb))) (Z (F (F (G o3))) wc)
-lemma Ch:X ug ar 7:=O (H (F (F pb))) (E (Z (F (F (F pb))) wd) J) (by decide +kernel)
-lemma HB:X 369190294 ar 7:=U _ (I (F (F pb))) (Z (G (I (F pb))) Ch)
-lemma HC:X 385877463 ar 7:=U _ (H (I (F pb))) (Z (G (I (F pb))) Ch)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma zK:X lU ar 10:=O (F (I (F pb))) (E xf (E BG (E (Z (F (F (F pb))) BI) (E (Z (F (F (F pb))) BJ) (E (Z (I (I (F pb))) Ci) (E (Z (I (I (F pb))) Cc) (E HB (E HC (E (Z (F (F (F pb))) wd) (E (Z (F (F (F pb))) BK) J)))))))))) (by decide +kernel)
-lemma Rv:T lw ar 14 [63,rR,nr,mR,mq,lF,l5,lQ,lV,lG]:=killP (G (G (I pb))) zK
-lemma HK:T mr an 9 []:=N (H (G (I pb))) (E wk J) (by decide +kernel)
-lemma HD:X qO aq 6:=U _ (F (G (I pb))) (Z (H (F (F o3))) we)
-lemma HI:T mr aS 9 t1:=N (I (G (I pb))) (E (Z (G (H (I pb))) y9) (E (Y 3823 un) (E (Z (H (H (I pb))) HD) J))) (by decide +kernel)
-lemma u7:X qk ah 6:=U _ (F (H (I pb))) (Z (G (G (H o4))) wZ)
-lemma Cj:X sF ah 6:=U _ (I (H (I pb))) (Z (G (F (I pb))) u7)
-lemma HG:T mr aG 9 nD:=N (H (F (I pb))) (E (Y 3567 yD) (E (Z (F (F (I pb))) wl) (E (Z (I (F (I pb))) u7) (E (Z (I (F (I pb))) Cj) J)))) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pc:((((((((((checkNodeS mr qp p4 lx 32 33 9 hY)&&(chkTr (unpackSw 0x6d90c155324785f3cd) 562298913 qN ae a8))&&(checkNodeS mr qp p4 lx mn 2375730481442 9 hZ))&&(ae.all (fun a=>a==lF||aD.contains a)))&&((((ae.all (fun a=>a==lQ||aG.contains a))&&(n1.all (fun r=>[lQ,l5,lG].contains r)))&&(ae.all (fun a=>a==l5||aS.contains a)))&&(ae.all (fun a=>a==lG||an.contains a))))&&((((chkTr (unpackSw mO) p5 mr ae bn)&&(bn.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x24d54e0d18526d03cf28158288671140348878c60d3097d864e35575246168f) qt pw ac a5))&&(chkTr (unpackSw sY) pR rx ac cj)))&&((((checkNodeS nF 10738139162 51554328608 lR nf 9054370 9 h5)&&(chkTr (unpackSw 0x35941d39a31b45e3dc4c758b5084895cc54a65b6991c92070410817df81f) m4 nF ae eo))&&(eo.all (fun a=>ac.contains a)))&&(checkNodeS Er 839061523 16785440 134217727 32 32 8 ep)))&&(((((((chkTr (unpackSw 0x65160b75d7056e36971d218c2c52862642187d07a48e388481604d0050934cf4985d7312451) 318846163 Er aK er)&&(er.all (fun a=>an.contains a)))&&(checkNodeS mD sB sV n7 32 32 9 h6))&&(checkNodeS mD sB sV n7 32 33 9 h7))&&((((chkTr (unpackSw tc) ny ny ar aO)&&(checkNodeS mD sB sV n7 32 33 9 ep))&&(checkNodeS mD sB sV n7 32 33 9 h8))&&(checkNodeS mD sB sV n7 nf 9586978 9 h9)))&&((((ae.all (fun a=>a==mt||ar.contains a))&&(pI.all (fun r=>[lG,lV].contains r)))&&(ae.all (fun a=>a==lV||aK.contains a)))&&(chkTr (unpackSw 0x1e019f2e42a3262221) pA mD ae cG)))&&((((cG.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x55c51b59d4da5de4993dc39b41d35a45e319) qO qr ak bt))&&(checkNodeS sJ 302583808 157589504 os 32 32 7 dK))&&(chkTr (unpackSw 0x34641238c31e4643d84c459850a49c5e264171e68775f1c22862021812e024404512408601f1630e27e3824) rD sJ ai es))))&&(((((((es.all (fun a=>ac.contains a))&&(chkTr (unpackSw 0x6016345175d8c55d72cb01f0e20a1) se rD af cH))&&(cH.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x4e66010d40128759371f8991504442ca5d67628dc08f6a1) rg se ag et))&&((((et.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x1d431061c7a219600448a2d8215297) qB rg ah cI))&&(cI.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x2465450c18416c33c228c58c1078867094081a448601f6213201de4c90617c365b35b2d875544968f) sf qB ak eu)))&&((((eu.all (fun a=>ah.contains a))&&(checkNodeS mr qp p4 lx lG 39217146018 9 ia))&&(chkTr (unpackSw qI) p5 mr ao bU))&&(bU.all (fun a=>ak.contains a))))&&((((chkTr (unpackSw 0x51e4d248658c56464f6037096e17d078488a302408185) pB p5 ah bU)&&(bU.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x6d064e75268f60d711) rh pB ah cJ))&&(cJ.all (fun a=>ah.contains a)))))&&(((((((checkNodeS lK n2 n3 lA pp uD 11 ib)&&(chkTr (unpackSw mO) oO mu aY bA))&&(checkNodeS lK n2 n3 lA 32 32 11 ic))&&(chkTr (unpackSw wU) ri rD ai cH))&&((((checkNodeS 971477049 805507097 165969952 lR 32 32 8 ev)&&(chkTr (unpackSw 0x2a32212e41e019f2624233a146436031f3e25a35215e44e049f562) rf oV ae ew))&&(ew.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x85e5590dd25a3db7980171943151632e0461282403349) pw pw ae a5)))&&((((checkNodeS lK n2 n3 lA nl 613574819 11 ie)&&(checkNodeS mr qp p4 lx pp 2144 8 ig))&&(chkTr (unpackSw 0x25c1da59340d89f1012997072de21b) 2929344 Ep INP_ALL ii))&&(checkNodeS 6657600 69696 6587904 tS 0 0 3 [])))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma HE:T mr aD 9 n1:=N (G (G (G pc))) (E yu J) (by decide +kernel)
-lemma Ck:X 562298913 ae 4:=U _ (H (G (G pc))) (Z (G (H (F o4))) uW)
-lemma HF:T mr ae 9 lz:=N (F (G (G pc))) (E wl (E Bi (E uW (E Ck (E wj (E y9 (E uT J))))))) (by decide +kernel)
-lemma HH:T mr ae 9 n1:=B lF (I (G (G pc))) HE HF
-lemma HJ:T mr ae 9 nD:=B lQ (G (H (G pc))) HG (rootFree_reqMono (H (H (G pc))) HH)
-lemma HL:T mr ae 9 t1:=B l5 (F (H (G pc))) HI HJ
-lemma HM:T mr ae 9 []:=B lG (I (H (G pc))) HK HL
-lemma zL:X mr ae 9:=subRefuteFrom_of_rootFree HM
-lemma I7:X p5 ae 9:=U _ (G (F (G pc))) (Z (H (F (G pc))) zL)
-lemma HN:X qt ac 6:=U _ (F (F (G pc))) (Z (I (F (G o6))) wq)
-lemma HO:X pR ac 6:=U _ (I (F (G pc))) (Z (H (I (H o2))) w5)
-lemma Cl:X nF ac 9:=O (G (I (G pc))) (E HN (E HO (E w5 (E zz J)))) (by decide +kernel)
-lemma CQ:X m4 ae 9:=U _ (H (I (G pc))) (Z (F (I (G pc))) Cl)
-lemma HP:X Er an 8:=O (I (I (G pc))) (E t6 J) (by decide +kernel)
-lemma HQ:X 318846163 aK 8:=U _ (G (G (H pc))) (Z (H (G (H pc))) HP)
-lemma HY:T mD aK 9 []:=N (F (G (H pc))) (E HQ J) (by decide +kernel)
-lemma HW:T mD an 9 nd:=N (I (G (H pc))) (E wg J) (by decide +kernel)
-lemma HR:X ny ar 7:=U _ (G (H (H pc))) (Z (I (G (F o3))) t6)
-lemma HU:T mD ar 9 pI:=N (H (H (H pc))) (E HR J) (by decide +kernel)
-lemma HS:T mD aD 9 pK:=N (F (H (H pc))) (E wY J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma HT:T mD ae 9 mz:=N (I (H (H pc))) (E wh (E wc (E y8 (E Ci J)))) (by decide +kernel)
-lemma HV:T mD ae 9 pK:=B lF (I (G (G pc))) HS HT
-lemma HX:T mD ae 9 pI:=B mt (G (F (H pc))) HU HV
-lemma HZ:T mD ae 9 nd:=B lG (I (H (G pc))) HW (rootFree_reqMono (H (F (H pc))) HX)
-lemma H0:T mD ae 9 []:=B lV (F (F (H pc))) HY HZ
-lemma Cm:X mD ae 9:=subRefuteFrom_of_rootFree H0
-lemma CR:X pA ae 9:=U _ (I (F (H pc))) (Z (G (I (H pc))) Cm)
-lemma H2:X qO ak 6:=U _ (H (I (H pc))) (Z (I (G (I o3))) yp)
-lemma H1:X sJ ac 7:=O (F (I (H pc))) (E wf J) (by decide +kernel)
-lemma xD:X rD ai 7:=U _ (I (I (H pc))) (Z (G (G (F pc))) H1)
-lemma xE:X se af 7:=U _ (H (G (F pc))) (Z (F (G (F pc))) xD)
-lemma xF:X rg ag 7:=U _ (I (G (F pc))) (Z (G (H (F pc))) xE)
-lemma Cn:X qB ah 7:=U _ (H (H (F pc))) (Z (F (H (F pc))) xF)
-lemma H3:X sf ak 7:=U _ (I (H (F pc))) (Z (G (F (F pc))) Cn)
-lemma xG:X mr ak 9:=O (H (F (F pc))) (E H2 (E w1 (E w2 (E H3 (E (Y 4094 t7) (E Bd J)))))) (by decide +kernel)
-lemma Co:X p5 ao 9:=U _ (F (F (F pc))) (Z (I (F (F pc))) xG)
-lemma xH:X pB ah 9:=U _ (G (I (F pc))) (Z (H (I (F pc))) Co)
-lemma Cp:X rh ah 9:=U _ (F (I (F pc))) (Z (I (I (F pc))) xH)
-lemma I4:T lK ah 11 []:=N (G (G (I pc))) (E Cp (E xH J)) (by decide +kernel)
-lemma Cq:X oO aY 10:=U _ (H (G (I pc))) (Z (I (F (I o4))) w3)
-lemma Iq:T lK aY 11 mj:=N (F (G (I pc))) (E Cq J) (by decide +kernel)
-lemma Cr:X ri ai 7:=U _ (I (G (I pc))) (Z (F (G (F pc))) xD)
-lemma H4:X 971477049 ai 8:=O (G (H (I pc))) (E xD J) (by decide +kernel)
-lemma zM:X rf ae 6:=U _ (H (H (I pc))) (Z (F (H (I pc))) wh)
-lemma zN:X pw ae 6:=U _ (I (H (I pc))) (Z (I (F (G o6))) wq)
-lemma Io:T lK an 11 rp:=N (G (F (I pc))) (E (Z (F (H (F o3))) Cr) (E (Z (F (H (F o3))) H4) (E (Z (F (H (F o3))) yv) (E (Z (G (I (G o3))) zM) (E (Z (G (I (G o3))) zN) J))))) (by decide +kernel)
-lemma H5:T mr ah 8 []:=N (H (F (I pc))) (E (Y 3583 t7) (E u7 J)) (by decide +kernel)
-lemma zO:X 2929344 INP_ALL 4:=U _ (F (F (I pc))) (Y 1692 B9)
-lemma zP:X 6657600 INP_ALL 3:=O (I (F (I pc))) J (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pd:((((((((((checkNodeS AS 594112 6596096 os qH 133281 6 ij)&&(chkTr (unpackSw rE) vJ AS INP_ALL ex))&&(chkTr (unpackSw 0x88612441259828c71e8038447817c2) sf vJ INP_ALL ik))&&(checkNodeS mr qp p4 lx nl 562702496 8 il))&&((((chkTr (unpackSw mO) p5 mr INP_ALL im)&&(chkTr (unpackSw qC) sg p5 INP_ALL io))&&(chkTr (unpackSw 0x88a10740858c70981008d38e51220868e0df3e05646e030248660245475435a) vK sg INP_ALL ip))&&(chkTr (unpackSw vL) rh vK INP_ALL iq)))&&((((chkTr (unpackSw 0x35a45e31941d3dc39b) pB rh INP_ALL ir)&&(chkTr (unpackSw 0x4135964d7df4c71d345e5cc39b5093dc54a41d58b) 187245 sE INP_ALL ey))&&(chkTr (unpackSw 0x2d67628dc14a5c445019562179b00948330f2440d61d466005428371b8a111558940f6a1) tG qo INP_ALL ee))&&(chkTr (unpackSw vE) 3933135 tG INP_ALL ez)))&&((((chkTr (unpackSw 0x55050f5914cd5d248e1c70416597df) 62415 3933135 INP_ALL it)&&(chkTr (unpackSw 0x20824c08e04f0d215011100d82086451455869a6de) 162279 62415 INP_ALL eA))&&(chkTr (unpackSw 0x6a06c274871460e39f3c14474130a30540c514b1170132211e02632e129519f5225575e3824) tH pH ag bE))&&(chkTr (unpackSw 0xe228c59812488671e41201f0600a1) uy tH ag bD)))&&(((((((bD.all (fun a=>ag.contains a))&&(checkNodeS sR 152011 43556 tm nf 8788065 8 iu))&&(checkNodeS sR 152011 43556 tm 32 32 8 iv))&&(INP_ALL.all (fun a=>a==lF||ag.contains a)))&&((((chkTr (unpackSw 0x218831a35939b3dc41d45e4994da51b55c59d5de61a7a0) Es sR INP_ALL iw)&&(chkTr (unpackSw 0x5a4c815c4507448e25ca2d609938d68181f50721311d58b) 721423083 sE INP_ALL ey))&&(checkNodeS Et 639107531 p4 lB lG 37086701600 9 ix))&&(chkTr (unpackSw l3) 57811619893 Et INP_ALL iy)))&&((((chkTr (unpackSw 0x4135964d7df4d31c745e41d3dc39b) tI ou ai bl)&&(chkTr (unpackSw 0x610619e1da21b25c2992dd31241249859861d71e7a48a4) Eu AS INP_ALL ex))&&(chkTr (unpackSw 0x31e3d838c34642449c50a4c45a268764171f1c32a1120) rD Eu INP_ALL iz))&&(chkTr (unpackSw 0xa116406001f0e2123) ri rD INP_ALL iA)))&&((((chkTr (unpackSw 0x5094c848b5ca58754c6a166062376271f6e43833423054444013c6) qB ri INP_ALL eB)&&(chkTr (unpackSw 0x1d41932d8297256215) tJ qB INP_ALL eC))&&(chkTr (unpackSw 0x35940738145f3d34da5885024995e055a65d70b6856077636c81e328c20619f2e42600451061610e17e38e2) vM uy ag ck))&&(chkTr (unpackSw oq) pH vM ag eD))))&&(((((((eD.all (fun a=>ag.contains a))&&(checkNodeS mu sC sD lR 32 32 8 iB))&&(checkNodeS mu sC sD lR 32 32 8 ev))&&(chkTr (unpackSw 0x25020f2911ce2d218d) AQ qr INP_ALL c3))&&((((chkTr (unpackSw 0x35941a39b31d45e3dc4d359365d7191c72870411017df89f) 755159085 Ek INP_ALL iC)&&(checkNodeS mu sC sD lR nl 562436258 8 iD))&&(checkNodeS mu sC sD lR 32 33 8 iE))&&(chkTr (unpackSw vp) 218157069 qO INP_ALL dB)))&&((((checkNodeS mu sC sD lR lG vF 8 iF)&&(oQ.all (fun r=>[lQ,nr,lF,lG].contains r)))&&(INP_ALL.all (fun a=>a==lG||ai.contains a)))&&(m0.all (fun r=>t4.contains r))))&&((((checkNodeS lK n2 n3 lA mn 2375679355043 11 iG)&&(ai.all (fun a=>a==mi||an.contains a)))&&(ai.all (fun a=>a==mq||aY.contains a)))&&(chkTr (unpackSw 0x35a45e39b0c13d96cd85f55324741d) sh rh ag eE))))&&(((((((eE.all (fun a=>ah.contains a))&&(chkTr (unpackSw s7) sI qo ae bS))&&(chkTr (unpackSw 0x6d368164d70775f0d801f08605210c1645184d058a5e220c1d12e38247cf392) 53435633713 sI ag eF))&&(eF.all (fun a=>ae.contains a)))&&((((chkTr (unpackSw 0xd52576d33d485810970740888c04f64d7d268180675f) si Es INP_ALL iH)&&(chkTr (unpackSw 0x49918d59a10271428e4088a051b20f5de2d255c250) 798723 rA ag bP))&&(chkTr (unpackSw 0xd04f1c93434d565b7e10d0111152) AT 798723 ag cK))&&(cK.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x4df3537cd0416591c750d39f8130816992075643d88520c66de24c5d24645a3423) vN tG INP_ALL ez)&&(chkTr (unpackSw 0x1c21812c624439169d82320508b517) vO vN INP_ALL iI))&&(chkTr (unpackSw 0x4435065c7e24d61ca) 61203517497 vO INP_ALL da))&&(checkNodeS lK n2 n3 lA mn 2515283097825 11 iJ)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Cs:X AS INP_ALL 6:=O (G (G (G pd))) (E zO (E zP (E wn J))) (by decide +kernel)
-lemma Ct:X vJ INP_ALL 6:=U _ (H (G (G pd))) (Y 1742 Cs)
-lemma wD:X sf INP_ALL 6:=U _ (F (G (G pd))) (Y 1898 Ct)
-lemma H6:T mr INP_ALL 8 mj:=N (I (G (G pd))) (E t7 (E un (E um (E w7 (E wD J))))) (by decide +kernel)
-lemma H7:T mr INP_ALL 8 []:=B lQ (H (H (G pb))) H5 H6
-lemma wE:X mr INP_ALL 8:=subRefuteFrom_of_rootFree H7
-lemma Cu:X p5 INP_ALL 8:=U _ (G (H (G pd))) (Y 2907 wE)
-lemma zQ:X sg INP_ALL 8:=U _ (H (H (G pd))) (Y 2938 Cu)
-lemma zR:X vK INP_ALL 8:=U _ (F (H (G pd))) (Y 1914 zQ)
-lemma xI:X rh INP_ALL 8:=U _ (I (H (G pd))) (Y 3879 zR)
-lemma wH:X pB INP_ALL 8:=U _ (G (F (G pd))) (Y 3885 xI)
-lemma zT:X 187245 INP_ALL 6:=U _ (H (F (G pd))) (Y 2969 xx)
-lemma Cv:X tG INP_ALL 6:=U _ (F (F (G pd))) (Y 3283 zt)
-lemma zS:X 3933135 INP_ALL 6:=U _ (I (F (G pd))) (Y 1002 Cv)
-lemma xJ:X 62415 INP_ALL 6:=U _ (G (I (G pd))) (Y 971 zS)
-lemma zU:X 162279 INP_ALL 6:=U _ (H (I (G pd))) (Y 967 xJ)
-lemma xK:X tH ag 6:=U _ (F (I (G pd))) (Z (F (H (I o7))) y5)
-lemma xL:X uy ag 6:=U _ (I (I (G pd))) (Z (G (G (H pd))) xK)
-lemma H8:T sR ag 8 []:=N (H (G (H pd))) (E (Y 4031 zT) (E (Y 4031 xJ) (E (Y 4031 zU) (E xL J)))) (by decide +kernel)
-lemma H9:T sR INP_ALL 8 ml:=N (F (G (H pd))) (E wt J) (by decide +kernel)
-lemma Ia:T sR INP_ALL 8 []:=B lF (I (G (H pd))) H8 H9
-lemma Cw:X sR INP_ALL 8:=subRefuteFrom_of_rootFree Ia
-lemma Cx:X Es INP_ALL 8:=U _ (G (H (H pd))) (Y 3015 Cw)
-lemma wF:X 721423083 INP_ALL 6:=U _ (H (H (H pd))) (Y 2969 xx)
-lemma Cy:X Et INP_ALL 9:=O (F (H (H pd))) (E Cx (E wE (E wF (E xx (E zS (E wv J)))))) (by decide +kernel)
-lemma Im:X 57811619893 INP_ALL 9:=U _ (I (H (H pd))) (Y 3035 Cy)
-lemma In:X tI ai 9:=U _ (G (F (H pd))) (Z (G (H (G o9))) xo)
-lemma zV:X Eu INP_ALL 6:=U _ (H (F (H pd))) (Y 1742 Cs)
-lemma uq:X rD INP_ALL 6:=U _ (F (F (H pd))) (Y 2780 zV)
-lemma wG:X ri INP_ALL 6:=U _ (I (F (H pd))) (Y 2653 uq)
-lemma Cz:X qB INP_ALL 6:=U _ (G (I (H pd))) (Y 2684 wG)
-lemma ur:X tJ INP_ALL 6:=U _ (H (I (H pd))) (Y 3635 Cz)
-lemma CA:X vM ag 7:=U _ (F (I (H pd))) (Z (H (G (F o2))) yy)
-lemma CB:X pH ag 7:=U _ (I (I (H pd))) (Z (G (G (F pd))) CA)
-lemma Ij:T mu ag 8 []:=N (H (G (F pd))) (E CB J) (by decide +kernel)
-lemma Ih:T mu ai 8 ml:=N (F (G (F pd))) (E xD J) (by decide +kernel)
-lemma CC:X AQ INP_ALL 5:=U _ (I (G (F pd))) (Y 843 w7)
-lemma CD:X 755159085 INP_ALL 6:=U _ (G (H (F pd))) (Y 2965 BZ)
-lemma If:T mu ac 8 m0:=N (H (H (F pd))) (E (Y 4091 uX) (E (Y 4091 CC) (E (Y 4091 CD) (E (Y 4091 uq) (E y5 J))))) (by decide +kernel)
-lemma Ic:T mu ah 8 qe:=N (F (H (F pd))) (E u7 J) (by decide +kernel)
-lemma Ib:X 218157069 INP_ALL 5:=U _ (I (H (F pd))) (Y 851 yD)
-lemma Ie:T mu INP_ALL 8 oQ:=N (G (F (F pd))) (E un (E uX (E Ib (E um (E CD (E uq J)))))) (by decide +kernel)
-lemma Ig:T mu INP_ALL 8 qe:=B lQ (H (H (G pb))) Ic (rootFree_reqMono (H (F (F pd))) Ie)
-lemma Ii:T mu INP_ALL 8 m0:=B nr (G (G (F pa))) If Ig
-lemma Ik:T mu INP_ALL 8 ml:=B lG (F (F (F pd))) Ih (rootFree_reqMono (I (F (F pd))) Ii)
-lemma Il:T mu INP_ALL 8 []:=B lF (I (G (H pd))) Ij Ik
-lemma ut:X mu INP_ALL 8:=subRefuteFrom_of_rootFree Il
-lemma Ip:T lK ai 11 sO:=N (G (I (F pd))) (E Cr (E (Y 2047 wH) (E (Y 2047 xI) (E (Y 2047 Im) (E In (E (Y 2047 ur) (E (Y 2047 ut) J))))))) (by decide +kernel)
-lemma Ir:T lK ai 11 rp:=B mi (H (I (F pd))) Io Ip
-lemma I2:T lK ai 11 mj:=B mq (F (I (F pd))) Iq Ir
-lemma wJ:X sh ag 9:=U _ (I (I (F pd))) (Z (G (G (I pd))) Cp)
-lemma Is:X sI ae 7:=U _ (H (G (I pd))) (Z (F (H (F o9))) xu)
-lemma It:X 53435633713 ag 7:=U _ (F (G (I pd))) (Z (I (G (I pd))) Is)
-lemma CG:X si INP_ALL 8:=U _ (G (H (I pd))) (Y 3027 Cx)
-lemma wI:X 798723 ag 4:=U _ (H (H (I pd))) (Z (I (G (F o7))) y3)
-lemma xM:X AT ag 4:=U _ (F (H (I pd))) (Z (I (H (I pd))) wI)
-lemma CE:X vN INP_ALL 6:=U _ (G (F (I pd))) (Y 1002 Cv)
-lemma CF:X vO INP_ALL 6:=U _ (H (F (I pd))) (Y 2534 CE)
-lemma Iu:X 61203517497 INP_ALL 6:=U _ (F (F (I pd))) (Y 3301 CF)
-lemma I0:T lK ag 11 lO:=N (I (F (I pd))) (E wJ (E CA (E It (E CB (E (Y 4031 CG) (E xM (E (Y 4031 Iu) J))))))) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pe:((((((((((chkTr (unpackSw 0x35964d7df1c70414d345b74f8e12c91435d53dc41d) rj ou aq bl)&&(checkNodeS lK n2 n3 lA pp uD 11 iK))&&(checkNodeS rk 10000355353 21632417796 lB 32 32 10 cL))&&(aA.all (fun a=>ac.contains a)))&&((((chkTr (unpackSw 0x85f5530c16d92473cd) pt r7 INP_ALL c4)&&(checkNodeS qs 1134937 6587908 lx 32 33 8 iL))&&(chkTr (unpackSw 0x29320d2d91c125f7186926466e44153433e14c55630e0) 5592405 sZ INP_ALL ed))&&(checkNodeS qs 1134937 6587908 lx pp 2147 8 iM)))&&((((chkTr (unpackSw 0x2052dd1e31912576866646126d838135f3d35044e2061) qs qs ag eG)&&(eG.all (fun a=>ac.contains a)))&&(chkTr (unpackSw s8) tn qs af eH))&&(eH.all (fun a=>ag.contains a))))&&((((checkNodeS rk 10000355353 21632417796 lB mn 2304830220450 10 iN)&&(checkNodeS lK n2 n3 lA 32 32 11 iO))&&(checkNodeS lK n2 n3 lA 32 33 11 cL))&&(chkTr (unpackSw 0x44d5d374760c6ca68964870b1418df) 9320640 ol ac a2)))&&(((((((chkTr (unpackSw qa) uz qM ac bs)&&(chkTr (unpackSw qb) 212211 qo ac bS))&&(checkNodeS vQ 725203 12856352 lx nl 562702498 9 iP))&&(chkTr (unpackSw 0x3434013823054443c64d55935d664970768860b74a6cc7e189f8e2) tn vQ ak cM))&&((((cM.all (fun a=>ac.contains a))&&(checkNodeS lK n2 n3 lA 32 33 11 iQ))&&(chkTr (unpackSw mO) oO mu INP_ALL cN))&&(checkNodeS lK n2 n3 lA nl 613558435 11 iR)))&&((((chkTr (unpackSw p9) rj mH INP_ALL eI)&&(chkTr (unpackSw 0x39282420c51869e086) tI rj INP_ALL iS))&&(chkTr (unpackSw vi) 60144451640 tJ INP_ALL eJ))&&(chkTr (unpackSw qC) se ri INP_ALL eB)))&&((((chkTr (unpackSw vR) rg tJ INP_ALL eJ)&&(checkNodeS 62174761017 10469183513 51705577504 lX mn 2373548910752 9 iT))&&(chkTr (unpackSw qC) 31632773120 oO INP_ALL iU))&&(chkTr (unpackSw p9) qv pX INP_ALL ej))))&&(((((((chkTr (unpackSw 0x28c5981068a471e4121cc4d80467e465e352) vS qv INP_ALL iV)&&(chkTr (unpackSw oq) te vS INP_ALL iW))&&(chkTr (unpackSw yd) nZ tC INP_ALL d8))&&(chkTr (unpackSw 0x85f0c13cd5532476d9) tK ps INP_ALL iX))&&((((checkNodeS lK n2 n3 lA sj 0x9659658e38e28a28a1 11 iY)&&(mA.all (fun r=>[mi,63,nr,mq,lF,l5,lQ,lV,lG].contains r)))&&(md.all (fun r=>[mq,63,nr,lF,l5,lQ,lV,lG].contains r)))&&(mI.all (fun r=>[lV,lF,l5,lQ,lG].contains r))))&&((((lz.all (fun r=>rq.contains r))&&(lO.all (fun r=>pM.contains r)))&&(checkNodeS lw mT mU lr mn 2374656739621 14 iZ))&&(checkNodeS 956305017 805306457 150998560 lw 32 32 8 c9)))&&((((checkNodeS m4 10468982873 51690606112 lR lG 40358525026 10 i0)&&(chkTr (unpackSw 0x5640df6e12633e04866031853027552d74547094087e14d504365b1c935b68f) ov m4 aF bV))&&(bV.all (fun a=>an.contains a)))&&(chkKill ov 10 14 aF))))&&(((((((chkTr (unpackSw 0x1d42152d81962972537a200431061c) tK oo ad aP)&&(chkTr (unpackSw r8) 5506389 qr INP_ALL c3))&&(checkNodeS ov 9664725337 21481391620 lR nf 9058466 9 i1))&&(ap.all (fun a=>ad.contains a)))&&((((chkTr (unpackSw 0x3484143823084603da4ca59650449a5e255c64b71c68560a7631c72012df0411041617df8a2) mu ov au eK)&&(eK.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x24c5580d285e6e43c628759310d89971f4011c94d504f7db661343) nF mu aC eL))&&(eL.all (fun a=>au.contains a))))&&((((chkTr (unpackSw 0x5dd4a34d150b5458d97cd80784170b75b60764f6896c32c91d224644f3c2143) 24702185472 tD af cC)&&(chkTr (unpackSw ng) q2 qj INP_ALL bE))&&(checkNodeS rl 3591983104 21496078336 mk nl 596527201 9 i2))&&(ap.all (fun a=>af.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma CH:X rj aq 9:=U _ (G (G (G pe))) (Z (G (H (G o9))) xo)
-lemma IY:T lK aq 11 lE:=N (H (G (G pe))) (E CH (E w8 J)) (by decide +kernel)
-lemma IA:T rk aA 10 []:=N (F (G (G pe))) (E (Z (I (G (G pe))) wu) J) (by decide +kernel)
-lemma uK:X pt INP_ALL 7:=U _ (G (H (G pe))) (Y 1849 up)
-lemma Iw:T qs aB 8 []:=N (H (H (G pe))) (E BO J) (by decide +kernel)
-lemma Iv:X 5592405 INP_ALL 6:=U _ (F (H (G pe))) (Y 1486 zr)
-lemma Ix:T qs ac 8 ml:=N (I (H (G pe))) (E y7 (E (Y 4091 Iv) J)) (by decide +kernel)
-lemma Iy:T qs ac 8 []:=B lF (G (H (G o8))) Iw Ix
-lemma Iz:X qs ac 8:=subRefuteFrom_of_rootFree Iy
-lemma CI:X qs ag 8:=U _ (G (F (G pe))) (Z (H (F (G pe))) Iz)
-lemma CJ:X tn af 8:=U _ (F (F (G pe))) (Z (I (F (G pe))) CI)
-lemma IB:T rk af 10 ry:=N (G (I (G pe))) (E (Y 3071 uK) (E (Y 3071 up) (E (Y 3071 u5) (E Cf (E xE (E BN (E CJ J))))))) (by decide +kernel)
-lemma IC:T rk af 10 []:=B nr (H (G (F pb))) IA IB
-lemma IE:X rk af 10:=subRefuteFrom_of_rootFree IC
-lemma IW:T lK af 11 lz:=N (H (I (G pe))) (E IE J) (by decide +kernel)
-lemma IU:T lK ac 11 mI:=N (F (I (G pe))) (E wu J) (by decide +kernel)
-lemma IF:X 9320640 ac 6:=U _ (I (I (G pe))) (Z (H (F (F o3))) we)
-lemma IG:X uz ac 6:=U _ (G (G (H pe))) (Z (I (F (F o3))) wf)
-lemma CK:X 212211 ac 7:=U _ (H (G (H pe))) (Z (F (H (F o9))) xu)
-lemma CL:X vQ ac 9:=O (F (G (H pe))) (E B4 (E zz (E IF (E IG (E CK J))))) (by decide +kernel)
-lemma zW:X tn ak 9:=U _ (I (G (H pe))) (Z (G (H (H pe))) CL)
-lemma IS:T lK ak 11 m5:=N (H (H (H pe))) (E zW J) (by decide +kernel)
-lemma IQ:T lK ao 11 m1:=N (F (I (G pe))) (E yP J) (by decide +kernel)
-lemma zX:X oO INP_ALL 8:=U _ (F (H (H pe))) (Y 2909 ut)
-lemma IN:T lK ae 11 md:=N (I (H (H pe))) (E (Y 4079 uK) (E (Y 4079 ut) (E (Y 4079 zX) (E zM (E zN J))))) (by decide +kernel)
-lemma IH:X rj INP_ALL 8:=U _ (G (F (H pe))) (Y 1973 zF)
-lemma xN:X tI INP_ALL 8:=U _ (H (F (H pe))) (Y 1909 IH)
-lemma CM:X 60144451640 INP_ALL 6:=U _ (F (F (H pe))) (Y 3641 ur)
-lemma II:X se INP_ALL 6:=U _ (I (F (H pe))) (Y 2684 wG)
-lemma zY:X rg INP_ALL 6:=U _ (G (I (H pe))) (Y 3641 ur)
-lemma CN:X 62174761017 INP_ALL 9:=O (H (I (H pe))) (E xN (E wG (E ur (E CM (E II (E zY (E uq J))))))) (by decide +kernel)
-lemma CO:X 31632773120 INP_ALL 8:=U _ (F (I (H pe))) (Y 2940 zX)
-lemma IJ:X qv INP_ALL 5:=U _ (I (I (H pe))) (Y 1716 zD)
-lemma IK:X vS INP_ALL 5:=U _ (G (G (F pe))) (Y 1652 IJ)
-lemma CP:X te INP_ALL 5:=U _ (H (G (F pe))) (Y 2676 IK)
-lemma IL:X nZ INP_ALL 5:=U _ (F (G (F pe))) (Y 1393 zk)
-lemma IM:X tK INP_ALL 5:=U _ (I (G (F pe))) (Y 1833 Bv)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma IP:T lK INP_ALL 11 mA:=N (G (H (F pe))) (E CN (E CO (E xN (E ut (E zX (E up (E uK (E u5 (E CP (E IL (E IM (E zk J)))))))))))) (by decide +kernel)
-lemma IR:T lK INP_ALL 11 md:=B mi (I (G (F pa))) IN (rootFree_reqMono (H (H (F pe))) IP)
-lemma IT:T lK INP_ALL 11 m1:=B mq (H (G (G pb))) IQ (rootFree_reqMono (F (H (F pe))) IR)
-lemma IV:T lK INP_ALL 11 m5:=B 63 (F (G (F pa))) IS IT
-lemma IX:T lK INP_ALL 11 mI:=B nr (G (G (F pa))) IU IV
-lemma IZ:T lK INP_ALL 11 lz:=B lV (I (H (G pb))) IW (rootFree_reqMono (I (H (F pe))) IX)
-lemma I1:T lK INP_ALL 11 lE:=B l5 (F (H (G pb))) IY (rootFree_reqMono (G (F (F pe))) IZ)
-lemma I3:T lK INP_ALL 11 lO:=B lF (I (G (H pd))) I0 I1
-lemma I5:T lK INP_ALL 11 mj:=B lG (F (F (F pd))) I2 (rootFree_reqMono (H (F (F pe))) I3)
-lemma I6:T lK INP_ALL 11 []:=B lQ (H (H (G pb))) I4 I5
-lemma zZ:X lK INP_ALL 11:=subRefuteFrom_of_rootFree I6
-lemma Rw:T lw ae 14 nO:=N (F (F (F pe))) (E xq (E I7 (E CQ (E CR (E zL (E (Y 4079 xC) (E (Y 4079 zZ) J))))))) (by decide +kernel)
-lemma I8:X 956305017 an 8:=O (I (F (F pe))) (E wk J) (by decide +kernel)
-lemma z3:X m4 an 10:=O (G (I (F pe))) (E w4 (E I8 (E (Z (G (I (G o3))) zM) (E (Z (G (I (G o3))) zN) (E (Z (F (H (F o3))) Be) (E (Z (G (I (G o3))) Bj) J)))))) (by decide +kernel)
-lemma I9:X ov aF 10:=U _ (H (I (F pe))) (Z (F (I (F pe))) z3)
-lemma Rx:T lw aF 14 [63,rR,nr,mi,mq,lF,mt,lQ,lV,lG]:=killP (I (I (F pe))) I9
-lemma wK:X tK ad 6:=U _ (G (G (I pe))) (Z (H (I (H o4))) uV)
-lemma z4:X 5506389 INP_ALL 5:=U _ (H (G (I pe))) (Y 843 w7)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma CS:X ov ap 9:=O (F (G (I pe))) (E (Z (I (G (I pe))) uG) (E (Z (I (G (I pe))) wK) (E (Y 3063 z4) (E (Y 3063 Ct) J)))) (by decide +kernel)
-lemma xO:X mu au 9:=U _ (G (H (I pe))) (Z (H (H (I pe))) CS)
-lemma xU:X nF aC 9:=U _ (F (H (I pe))) (Z (I (H (I pe))) xO)
-lemma xP:X 24702185472 af 7:=U _ (G (F (I pe))) (Z (H (F (G pa))) zx)
-lemma CT:X q2 INP_ALL 5:=U _ (H (F (I pe))) (Y 2393 um)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ja:X rl ap 9:=O (F (F (I pe))) (E (Z (I (F (I pe))) xP) (E (Z (I (G (I pe))) zx) (E (Z (I (G (I pe))) xd) (E (Y 3063 CT) (E (Y 3063 yB) J))))) (by decide +kernel)
-abbrev z6:List St:=(Rq mE rF i7 ad oC lW oF 0x8e49259618a2 10).flatMap (kidsL mE lW oF 9)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ji:(Rq mE rF i7 ad oC lW oF 0x8e49259618a2 10).all (fun s=>!isGoalW rF s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Jh:(z6.take 24).all (Fn mE rF sk lW oF 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Jg:(z6.drop 24).all (Fn mE rF sk lW oF 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pf:((((((((((chkTr (unpackSw ng) oX rl aC eM)&&(eM.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x54a50858b4c95cc48725c21a29d1db2de1990d008e11104f15200d69a820) AU rz aF bL))&&(checkNodeS mE rF sk lW 32 34 10 i3))&&((((chkTr (unpackSw 0x2560e229712319301f1d40602d81642150a1) sl sF ah eN)&&(eN.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x8415530df6d92473cd8c68857c2803) qj sl ag eO))&&(eO.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x70480890ca10b14c) 798912 798723 ag cK)&&(checkNodeS mE rF sk lW mn 2373600024931 10 i4))&&(ax.all (fun a=>ag.contains a)))&&(ax.all (fun a=>ad.contains a))))&&((((chkTr (unpackSw s7) om mD ae cG)&&(chkTr (unpackSw 0x6876d371f74164d50a5a25c44d02a12c31cf124052420) om om ag bj))&&(bj.all (fun a=>ae.contains a)))&&(checkNodeS mE rF sk lW 32 32 10 aZ)))&&(((((((ag.all (fun a=>a==mR||ax.contains a))&&(chkTr (unpackSw 0x68f6506d175270d60e3513cd0440c51012151d62572d82931944d75537e286389f) qA qQ ac bi))&&(chkTr (unpackSw 0x4543023c839a42048654c51e5a474c6046ca68a6487221832492a10c311f861) tj qA al bW))&&(bW.all (fun a=>ac.contains a)))&&((((checkNodeS mE rF sk lW 32 33 10 i5)&&(checkNodeS mE rF sk lW 32 32 10 i6))&&(chkTr (unpackSw 0x6956136d671775865420f18d2502912d21ce) AT tU ad bw))&&(chkTr (unpackSw 0x3953144173d64583531880027a061a) s3 s3 ad bI)))&&((((checkNodeS mE rF sk lW oF 0x8e49259618a2 10 i7)&&(ad.all (fun a=>a==lG||aC.contains a)))&&(oC.all (fun r=>[lG,lF,mt,l5].contains r)))&&(ob.all (fun r=>[mt,lF,l5].contains r))))&&((((ad.all (fun a=>a==lF||ax.contains a))&&(chkTr (unpackSw mO) vT mE ad bX))&&(bX.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x2d819661c7a200448a3101d4297215) tL sh ah cJ))))&&(((((((cJ.all (fun a=>ag.contains a))&&(checkNodeS lD np nq lv pp uD 11 i8))&&(chkTr (unpackSw s5) ti qn ad a3))&&(chkTr (unpackSw 0x61c1d41962d82972532157d47938d8897856815004496310) uh qB INP_ALL eC))&&((((chkTr (unpackSw r8) 13897077 sf INP_ALL bn)&&(checkNodeS Ev 873464145 29625380 lR nf 8788128 8 i9))&&(chkTr (unpackSw 0xe201f0a1060123164) 48330181440 sf INP_ALL bn))&&(checkNodeS sn 9664725337 55849520676 lt nf 9054370 9 ja)))&&((((chkTr (unpackSw l3) so sn ai eP)&&(eP.all (fun a=>ad.contains a)))&&(checkNodeS lD np nq lv lG 40290887842 11 jb))&&(aC.all (fun a=>ad.contains a))))&&((((aC.all (fun a=>ai.contains a))&&(chkTr (unpackSw 0x40839a3204543c258c51e4a45467096216c31a32450601230a101f1640df7a2) rc pt ay bH))&&(checkNodeS lD np nq lv 32 34 11 jc))&&(checkNodeS lD np nq lv 32 33 11 eQ))))&&(((((((checkNodeS lD np nq lv 32 35 11 c9)&&(checkNodeS lD np nq lv 32 33 11 jd))&&(aY.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x8a410641259828c71e82408639251820c69e) pS qz ai cO))&&((((cO.all (fun a=>af.contains a))&&(chkTr (unpackSw oq) oW pS ai cO))&&(cO.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x80c85879e8867d225519b2831cf49c5844d001d05164d) qQ oL ai eR)))&&((((eR.all (fun a=>ao.contains a))&&(chkTr (unpackSw vI) tL pB INP_ALL eS))&&(chkTr (unpackSw vR) sh pB INP_ALL eS))&&(checkNodeS lD np nq lv lG 40307931428 11 je)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma CX:X oX aC 9:=U _ (G (G (G pf))) (Z (H (G (G pf))) Ja)
-lemma Jb:X AU aF 7:=U _ (F (G (G pf))) (Z (G (F (I o6))) xf)
-lemma Jq:T mE aF 10 []:=N (I (G (G pf))) (E Jb J) (by decide +kernel)
-lemma CU:X sl ah 6:=U _ (G (H (G pf))) (Z (H (H (G pf))) Cj)
-lemma CV:X qj ag 6:=U _ (F (H (G pf))) (Z (I (H (G pf))) CU)
-lemma z5:X 798912 ag 4:=U _ (G (F (G pf))) (Z (I (H (I pd))) wI)
-lemma Jc:T mE ax 10 []:=N (H (F (G pf))) (E (Z (F (F (G pf))) CV) (E (Z (F (F (G pf))) wI) (E (Y 4023 xA) (E (Z (F (F (G pf))) z5) (E (Z (F (F (G pf))) xM) (E (Z (I (F (G pf))) zy) (E (Z (I (F (G pf))) ww) J))))))) (by decide +kernel)
-lemma uL:X om ae 9:=U _ (G (I (G pf))) (Z (G (I (H pc))) Cm)
-lemma wL:X om ag 9:=U _ (H (I (G pf))) (Z (F (I (G pf))) uL)
-lemma Jd:T mE ag 10 nN:=N (I (I (G pf))) (E wL J) (by decide +kernel)
-lemma Je:T mE ag 10 []:=B mR (G (G (H pf))) Jc Jd
-lemma Jf:X mE ag 10:=subRefuteFrom_of_rootFree Je
-lemma Jo:T mE ax 10 s9:=rootFree_of_subRefuteFrom _ (Z (F (F (G pf))) Jf)
-lemma xQ:X qA ac 8:=U _ (H (G (H pf))) (Z (H (G (H o8))) xl)
-lemma CW:X tj al 8:=U _ (F (G (H pf))) (Z (I (G (H pf))) xQ)
-lemma Jm:T mE aQ 10 rG:=N (G (H (H pf))) (E (Z (G (F (H o8))) CW) J) (by decide +kernel)
-lemma Jk:T mE aC 10 ob:=N (H (H (H pf))) (E CX J) (by decide +kernel)
-lemma z7:X AT ad 4:=U _ (F (H (H pf))) (Z (F (G (I o4))) wj)
-lemma Jj:X s3 ad 4:=U _ (I (H (H pf))) (Z (H (I (H o6))) xe)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Jl:T mE ad 10 oC:=N (G (F (H pf))) (E ww (E zy (E (Y 4087 xA) (E z7 (E Jj (E (Y 4087 uo) (E (Y 4087 Bq) (E (Y 4087 wv) J)))))))) (expandR mE rF sk lW oF 7 (Rq mE rF i7 ad oC lW oF 0x8e49259618a2 10) Ji (all_first z6 (Fn mE rF sk lW oF 9) 24 Jh Jg))
-lemma Jn:T mE ad 10 ob:=B lG (H (F (H pf))) Jk (rootFree_reqMono (F (F (H pf))) Jl)
-lemma Jp:T mE ad 10 rG:=B mt (G (F (F o8))) Jm (rootFree_reqMono (I (F (H pf))) Jn)
-lemma Jr:T mE ad 10 s9:=B lF (G (I (H pf))) Jo Jp
-lemma Js:T mE ad 10 []:=B l5 (G (H (F o8))) Jq Jr
-lemma xR:X mE ad 10:=subRefuteFrom_of_rootFree Js
-lemma Ad:X vT ad 10:=U _ (H (I (H pf))) (Z (F (I (H pf))) xR)
-lemma CY:X tL ah 9:=U _ (I (I (H pf))) (Z (G (G (F pf))) wJ)
-lemma JX:T lD ah 11 []:=N (H (G (F pf))) (E CY (E xH J)) (by decide +kernel)
-lemma xS:X ti ad 7:=U _ (F (G (F pf))) (Z (G (H (I o5))) uI)
-lemma CZ:X uh INP_ALL 6:=U _ (I (G (F pf))) (Y 3635 Cz)
-lemma C0:X 13897077 INP_ALL 6:=U _ (G (H (F pf))) (Y 2891 wD)
-lemma C3:X Ev ad 8:=O (H (H (F pf))) (E xS (E (Y 4087 um) (E (Y 4087 CZ) (E (Y 4087 C0) J)))) (by decide +kernel)
-lemma C1:X 48330181440 INP_ALL 6:=U _ (F (H (F pf))) (Y 2891 wD)
-lemma C2:X sn ad 9:=O (I (H (F pf))) (E uG (E wK (E (Y 4087 C1) (E (Y 4087 wD) J)))) (by decide +kernel)
-lemma C4:X so ai 9:=U _ (G (F (F pf))) (Z (H (F (F pf))) C2)
-lemma JD:T lD aC 11 mj:=N (F (F (F pf))) (E (Y 2039 Cu) (E (Y 2039 wH) (E (Z (I (F (F pf))) C3) (E (Z (I (F (F pf))) C2) (E (Z (G (I (F pf))) C4) (E (Y 2039 um) J)))))) (by decide +kernel)
-lemma Jt:X rc ay 8:=U _ (H (I (F pf))) (Z (H (I (F o5))) uH)
-lemma JB:T lD ay 11 rS:=N (F (I (F pf))) (E Jt J) (by decide +kernel)
-lemma Jz:T lD aH 11 qV:=N (I (I (F pf))) (E (Z (G (F (I o4))) xG) J) (by decide +kernel)
-lemma Jx:T lD an 11 qD:=N (G (G (I pf))) (E wk J) (by decide +kernel)
-lemma Jv:T lD aY 11 nt:=N (H (G (I pf))) (E (Z (F (G (I pf))) Co) J) (by decide +kernel)
-lemma z8:X pS ai 6:=U _ (I (G (I pf))) (Z (G (H (I pf))) u3)
-lemma C5:X oW ai 6:=U _ (H (H (I pf))) (Z (F (H (I pf))) z8)
-lemma z9:X qQ ai 7:=U _ (I (H (I pf))) (Z (G (F (I pf))) BA)
-lemma C6:X tL INP_ALL 8:=U _ (H (F (I pf))) (Y 3897 wH)
-lemma Ju:X sh INP_ALL 8:=U _ (F (F (I pf))) (Y 3897 wH)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Jw:T lD ai 11 nY:=N (I (F (I pf))) (E z8 (E C5 (E z9 (E (Y 2047 C6) (E (Y 2047 Ju) (E (Y 2047 un) J)))))) (by decide +kernel)
-abbrev Ae:List St:=(Rt pD 10000355648 js ap lX mn 2305937250467 10).flatMap (kidsL pD lX mn 9)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma J5:(Rt pD 10000355648 js ap lX mn 2305937250467 10).all (fun s=>!isGoalW 10000355648 s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma J4:(Ae.take 15).all (Fn pD 10000355648 21632419328 lX mn 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma J3:(Ae.drop 15).all (Fn pD 10000355648 21632419328 lX mn 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pg:((((((((((nY.all (fun r=>[mq,63,rR,mR,mi,lQ].contains r))&&(nt.all (fun r=>[mi,63,rR,mR,lQ].contains r)))&&(ai.all (fun a=>a==63||aH.contains a)))&&(ai.all (fun a=>a==rR||ay.contains a)))&&((((ai.all (fun a=>a==mR||aC.contains a))&&(checkNodeS lD np nq lv pp 2146 11 jf))&&(checkNodeS qE 10000269657 21632386564 lX 32 33 10 cP))&&(checkNodeS qE 10000269657 21632386564 lX 32 32 10 eT)))&&((((af.all (fun a=>a==mR||ap.contains a))&&(checkNodeS lD np nq lv 32 32 11 jg))&&(chkTr (unpackSw ng) sg mr ao bU))&&(checkNodeS lD np nq lv 32 33 11 jh)))&&((((checkNodeS lD np nq lv 32 34 11 eU)&&(chkTr (unpackSw r6) py lI aj bQ))&&(chkTr (unpackSw qb) tE py aj bQ))&&(bQ.all (fun a=>aj.contains a))))&&(((((((checkNodeS lD np nq lv 32 33 11 eT)&&(checkNodeS lD np nq lv nl 596781346 11 ji))&&(chkTr (unpackSw 0x3434013823054443c64c958750848b5ca54c66171f6a06237626e4) pC mu INP_ALL cN))&&(chkTr (unpackSw 0x7a018800241d31a3dc35939b45e494) m4 pC INP_ALL eV))&&((((chkTr (unpackSw rd) ov m4 INP_ALL jj)&&(chkTr (unpackSw px) qw rc INP_ALL dX))&&(chkTr (unpackSw vU) pQ tB INP_ALL d7))&&(chkTr (unpackSw p8) oV pQ INP_ALL jk)))&&((((chkTr (unpackSw qW) qz oJ INP_ALL bD)&&(checkNodeS lD np nq lv 0x20820820820820820820 0x259659658e38e38e38a2 11 jl))&&(mS.all (fun r=>[mR,63,rR,mq,lF,lQ,lV,lG].contains r)))&&(INP_ALL.all (fun a=>a==rR||aj.contains a))))&&((((mv.all (fun r=>[rR,63,mq,lF,lQ,lV,lG].contains r))&&(lL.all (fun r=>rm.contains r)))&&(checkNodeS tM 9663811648 34370521600 os 32 33 6 jm))&&(chkTr (unpackSw vU) 10918505 tM ad cQ))))&&(((((((cQ.all (fun a=>ad.contains a))&&(chkTr (unpackSw 0x55851459424c2082880d208e10f05115000d39140e6de69a71a8648208a0) 11451072 sf INP_ALL bn))&&(checkNodeS oc yg tZ lR nl 562960546 8 jn))&&(chkTr (unpackSw oI) qc oc ad eW))&&((((eW.all (fun a=>ad.contains a))&&(chkTr (unpackSw qI) vV qc ad eX))&&(eX.all (fun a=>ad.contains a)))&&(checkNodeS lw mT mU lr oY 0x9e79259658a3924 14 jo)))&&((((checkNodeS Ew 605028673 25430052 lw pp 2147 8 jp)&&(chkTr (unpackSw 0x5c35a65b7dd4de1d915645e7558d72d309039b81120d0e23dd6d186355725f02331161d7854971a341d88b) 11980845 Ew aF eY))&&(eY.all (fun a=>an.contains a)))&&(checkNodeS qc 1200457 10783268 lR 32 32 9 jq)))&&((((checkNodeS mh rH rI lX 32 32 10 jr)&&(checkNodeS Ex 268505152 157582848 qS 0 0 6 []))&&(chkTr (unpackSw qC) ow vV ad eZ))&&(eZ.all (fun a=>ad.contains a)))))&&(((((((checkNodeS pD 10000355648 21632419328 lX mn 2305937250467 10 js)&&(checkNodeS pD 10000355648 21632419328 lX 32 32 10 jt))&&(chkTr (unpackSw ng) mh pD ai e0))&&(e0.all (fun a=>af.contains a)))&&((((checkNodeS 698616425 536870985 161745440 qS 32 32 6 ju)&&(chkTr (unpackSw 0x64868910170729959389f40d1417592c75d38df44d6076ca) 698784320 Ex ag e1))&&(e1.all (fun a=>af.contains a)))&&(checkNodeS 13844532 1261584 12582948 rP 0 0 4 [])))&&((((chkTr (unpackSw 0x40f38d4c25835014855c654471b6992892071010818a181f) 9850917 13844532 ac e2)&&(e2.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x4473d339f3594015ca5224dc58474c6076ca6a464c7062c919f2622211e42831430a3063820) vW 9850917 ag e3))&&(e3.all (fun a=>ac.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Jy:T lD ai 11 nt:=B mq (F (I (F pd))) Jv (rootFree_reqMono (G (G (G pg))) Jw)
-lemma JA:T lD ai 11 qD:=B mi (H (I (F pd))) Jx (rootFree_reqMono (H (G (G pg))) Jy)
-lemma JC:T lD ai 11 qV:=B 63 (F (G (G pg))) Jz JA
-lemma JE:T lD ai 11 rS:=B rR (I (G (G pg))) JB JC
-lemma JV:T lD ai 11 mj:=B mR (G (H (G pg))) JD JE
-lemma JT:T lD ag 11 lO:=N (H (H (G pg))) (E zd (E wJ J)) (by decide +kernel)
-lemma JF:T qE ap 10 []:=N (F (H (G pg))) (E uH J) (by decide +kernel)
-lemma JG:T qE af 10 nN:=N (I (H (G pg))) (E Cd J) (by decide +kernel)
-lemma JH:T qE af 10 []:=B mR (G (F (G pg))) JF JG
-lemma C7:X qE af 10:=subRefuteFrom_of_rootFree JH
-lemma JR:T lD af 11 lE:=N (H (F (G pg))) (E C7 J) (by decide +kernel)
-lemma C8:X sg ao 9:=U _ (F (F (G pg))) (Z (I (F (F pc))) xG)
-lemma JP:T lD ao 11 lL:=N (I (F (G pg))) (E C8 J) (by decide +kernel)
-lemma JN:T lD ak 11 nu:=N (G (I (G pg))) (E xp J) (by decide +kernel)
-lemma C9:X py aj 9:=U _ (H (I (G pg))) (Z (F (F (F o8))) uJ)
-lemma Aa:X tE aj 9:=U _ (F (I (G pg))) (Z (I (I (G pg))) C9)
-lemma JL:T lD aj 11 nh:=N (G (G (H pg))) (E Aa J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma JJ:T lD ad 11 mv:=N (H (G (H pg))) (E (Y 4087 wE) (E uG (E (Y 4087 zQ) (E wK (E xS J))))) (by decide +kernel)
-lemma wM:X pC INP_ALL 8:=U _ (F (G (H pg))) (Y 2909 ut)
-lemma wN:X m4 INP_ALL 8:=U _ (I (G (H pg))) (Y 3751 wM)
-lemma xT:X ov INP_ALL 8:=U _ (G (H (H pg))) (Y 3699 wN)
-lemma Db:X qw INP_ALL 7:=U _ (H (H (H pg))) (Y 2930 u4)
-lemma Da:X pQ INP_ALL 5:=U _ (F (H (H pg))) (Y 2418 zj)
-lemma Ab:X oV INP_ALL 5:=U _ (I (H (H pg))) (Y 2387 Da)
-lemma JI:X qz INP_ALL 5:=U _ (G (F (H pg))) (Y 1702 yz)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma JK:T lD INP_ALL 11 mS:=N (H (F (H pg))) (E wN (E xT (E zI (E up (E uK (E u4 (E Db (E t7 (E z4 (E Ab (E JI (E yN (E un J))))))))))))) (by decide +kernel)
-lemma JM:T lD INP_ALL 11 mv:=B mR (H (H (F pa))) JJ (rootFree_reqMono (F (F (H pg))) JK)
-lemma JO:T lD INP_ALL 11 nh:=B rR (I (F (H pg))) JL (rootFree_reqMono (G (I (H pg))) JM)
-lemma JQ:T lD INP_ALL 11 nu:=B 63 (F (G (F pa))) JN JO
-lemma JS:T lD INP_ALL 11 lL:=B mq (H (G (G pb))) JP JQ
-lemma JU:T lD INP_ALL 11 lE:=B lV (I (H (G pb))) JR (rootFree_reqMono (H (I (H pg))) JS)
-lemma JW:T lD INP_ALL 11 lO:=B lF (I (G (H pd))) JT JU
-lemma JY:T lD INP_ALL 11 mj:=B lG (F (F (F pd))) JV (rootFree_reqMono (H (F (F pe))) JW)
-lemma JZ:T lD INP_ALL 11 []:=B lQ (H (H (G pb))) JX JY
-lemma xV:X lD INP_ALL 11:=subRefuteFrom_of_rootFree JZ
-lemma Dc:X tM ad 6:=O (F (I (H pg))) (E (Y 4087 B8) J) (by decide +kernel)
-lemma Dd:X 10918505 ad 6:=U _ (I (I (H pg))) (Z (G (G (F pg))) Dc)
-lemma De:X 11451072 INP_ALL 6:=U _ (H (G (F pg))) (Y 2891 wD)
-lemma Df:X oc ad 8:=O (F (G (F pg))) (E (Y 4087 w6) (E (Y 4087 uo) (E Dd (E Bz (E (Y 4087 De) J))))) (by decide +kernel)
-lemma Ac:X qc ad 8:=U _ (I (G (F pg))) (Z (G (H (F pg))) Df)
-lemma Dg:X vV ad 8:=U _ (H (H (F pg))) (Z (F (H (F pg))) Ac)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ry:T lw aC 14 oh:=N (I (H (F pg))) (E xU (E CX (E (Z (I (F (F pf))) Ad) (E (Y 2039 xV) (E (Y 2039 xI) (E (Z (I (F (F pf))) Ac) (E (Z (I (F (F pf))) Dg) (E (Z (G (I (F pf))) C4) (E (Y 2039 ur) (E (Z (G (I (F pf))) C5) J)))))))))) (by decide +kernel)
-lemma J0:X Ew an 8:=O (G (F (F pg))) (E (Z (G (I (G o3))) Ck) (E (Z (G (I (G o3))) uT) J)) (by decide +kernel)
-lemma J1:X 11980845 aF 8:=U _ (H (F (F pg))) (Z (F (F (F pg))) J0)
-lemma J2:X qc aF 9:=O (I (F (F pg))) (E J1 J) (by decide +kernel)
-lemma Ku:T mh aF 10 []:=N (G (I (F pg))) (E J2 J) (by decide +kernel)
-lemma Dh:X Ex af 6:=O (H (I (F pg))) J (by decide +kernel)
-lemma Af:X ow ad 8:=U _ (F (I (F pg))) (Z (I (I (F pg))) Dg)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma J6:T pD ap 10 []:=N (G (G (I pg))) (E (Z (I (F (I pe))) u3) (E (Z (I (F (I pe))) xE) (E (Y 3063 zQ) (E (Y 3063 CT) (E (Y 3063 yM) (E (Z (I (F (I pe))) Dh) (E (Z (I (G (I pe))) Af) J))))))) (expandR pD 10000355648 21632419328 lX mn 7 (Rt pD 10000355648 js ap lX mn 2305937250467 10) J5 (all_first Ae (Fn pD 10000355648 21632419328 lX mn 9) 15 J4 J3))
-lemma J7:T pD af 10 nN:=N (H (G (I pg))) (E wp J) (by decide +kernel)
-lemma J8:T pD af 10 []:=B mR (G (F (G pg))) J6 J7
-lemma Di:X pD af 10:=subRefuteFrom_of_rootFree J8
-lemma Dj:X mh ai 10:=U _ (F (G (I pg))) (Z (I (G (I pg))) Di)
-lemma Kr:T mh aC 10 s9:=rootFree_of_subRefuteFrom _ (Z (G (I (F pf))) Dj)
-lemma Dk:X 698616425 ag 6:=O (G (H (I pg))) (E (Y 4031 wm) J) (by decide +kernel)
-lemma Ke:X 698784320 ag 6:=U _ (H (H (I pg))) (Z (F (H (I pg))) Dh)
-lemma J9:X 13844532 ac 4:=O (I (H (I pg))) J (by decide +kernel)
-lemma Ka:X 9850917 ac 4:=U _ (G (F (I pg))) (Z (H (F (I pg))) J9)
-lemma Kb:X vW ag 4:=U _ (F (F (I pg))) (Z (I (F (I pg))) Ka)
-abbrev t8:List St:=(Rq mh rH jz ad lz lX oY 0x9a38e4924961861 10).flatMap (kidsL mh lX oY 9)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Kl:(Rq mh rH jz ad lz lX oY 0x9a38e4924961861 10).all (fun s=>!isGoalW rH s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Kk:(t8.take 9).all (Fn mh rH rI lX oY 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Kj:((t8.drop 9).take 5).all (Fn mh rH rI lX oY 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ki:((t8.drop 14).take 9).all (Fn mh rH rI lX oY 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Kh:((t8.drop 23).take 22).all (Fn mh rH rI lX oY 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Kg:(t8.drop 45).all (Fn mh rH rI lX oY 9)=true:=by decide +kernel
-abbrev Ai:List St:=(Rq m6 sp jH ad mz lv pG 0x249249238a28a1 11).flatMap (kidsL m6 lv pG 10)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KD:(Rq m6 sp jH ad mz lv pG 0x249249238a28a1 11).all (fun s=>!isGoalW sp s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KC:(Ai.take 8).all (Fn m6 sp sq lv pG 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KB:(Ai.drop 8).all (Fn m6 sp sq lv pG 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma ph:((((((((((chkTr (unpackSw 0xe228c59812488671e41201f1cc4d80467e465e3521640a1) 170601 vW ag e4)&&(e4.all (fun a=>ag.contains a)))&&(checkNodeS oc yg tZ lR nf 9058529 8 jv))&&(chkTr (unpackSw oI) qc oc ag e5))&&((((e5.all (fun a=>ag.contains a))&&(checkNodeS mh rH rI lX mn 2235053258981 10 jw))&&(checkNodeS mh rH rI lX 32 32 10 e6))&&(chkTr (unpackSw s8) Ey 6657600 INP_ALL jx)))&&((((chkTr (unpackSw 0x41239259851871e69e28c20c1060868a4824) 698781696 Ey INP_ALL jy)&&(checkNodeS mh rH rI lX oY 0x9a38e4924961861 10 jz))&&(lz.all (fun r=>[lQ,lF,l5,lG].contains r)))&&(nD.all (fun r=>[lG,l5].contains r))))&&((((chkTr (unpackSw ng) pD mh ad e7)&&(e7.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x34b41d38531d4573e34ca59c5044a35d656264870868260b74a6e01c72012e325f06311f0860201620e4822) sK Ev ah e8))&&(e8.all (fun a=>ad.contains a))))&&(((((((chkTr (unpackSw 0x6d30d43d82558576413461c37c574d2cf8d168780b79d) sK sK ad e9)&&(e9.all (fun a=>ah.contains a)))&&(chkTr (unpackSw ta) 29451202560 sK ad fa))&&(fa.all (fun a=>ad.contains a)))&&((((checkNodeS qX 873680921 165969956 lB 32 32 9 jA)&&(checkNodeS qX 873680921 165969956 lB 32 32 9 jB))&&(chkTr (unpackSw 0x55851459324c2082870d208e10d04f1500116e46a071f661762623) 63366475835 qX INP_ALL jC))&&(checkNodeS m6 sp sq lv lG 38194518178 11 jD)))&&((((chkTr (unpackSw vL) nF pC INP_ALL eV)&&(checkNodeS m6 sp sq lv nl 596789410 11 jE))&&(checkNodeS m6 sp sq lv 32 33 11 jF))&&(chkTr (unpackSw 0x4543023da38842048655e50c5a460468a7222e418526220b1e02a308511f823) 54774411315 vQ al cM)))&&((((checkNodeS m6 sp sq lv 32 33 11 jG)&&(checkNodeS m6 sp sq lv pG 0x249249238a28a1 11 jH))&&(mz.all (fun r=>[mt,lF,lV,lG].contains r)))&&(nT.all (fun r=>[lG,lF,lV].contains r)))))&&(((((((l9.all (fun r=>rr.contains r))&&(checkNodeS lw mT mU lr nl 579750180 14 jI))&&(au.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x8e35d714575d2cb451) 26850203200 tM ad cQ))&&((((checkNodeS ow 9664811328 21481424384 lR nf 9066722 9 jJ)&&(chkTr (unpackSw 0xc524b6dd5573e38510431c965b4d53617cf31f464) p6 ow ap fb))&&(fb.all (fun a=>au.contains a)))&&(checkNodeS tN 11811754203 17186465280 lt 32 32 10 jK)))&&((((chkTr (unpackSw 0x1d52142d81932972567e104f08e15200d1110d065b) uv 74898 ad cB)&&(checkNodeS sJ 302583808 157589504 os 0 0 6 []))&&(chkTr (unpackSw 0x5a65d1db4de7dc35909c6a322152482239f11d29c5868844011597412df5d28d044d00461c1a249f78a322250562) uh sJ ap fc))&&(fc.all (fun a=>aG.contains a))))&&((((checkNodeS qq 907760083 29633572 l6 pG 9730994233567459 11 jL)&&(checkNodeS qq 907760083 29633572 l6 32 32 11 jM))&&(checkNodeS so 10468982873 51705548320 lt pp 2210 9 jN))&&(checkNodeS 64356093691 12650545371 51705548320 lA 32 32 10 jO))))&&(((((((checkNodeS lw mT mU lr pG 0x259a38a38e4925 14 jP)&&(chkTr (unpackSw 0x2501cd18e2d220f2917df4d3659041) 13958696960 rb ac bh))&&(checkNodeS rW 9664811008 21481422848 lw qH 145633 8 jQ))&&(chkTr (unpackSw 0x8a112241f5a12a47208030843815222066820d63d32586d47860183074a418c6088d815844c74e7c2054348) 22554084693 rW ax fd))&&((((fd.all (fun a=>az.contains a))&&(checkNodeS lw mT mU lr mn 2585143163108 14 jR))&&(chkTr (unpackSw 0x6066016476401f61f1237230e26e20a16a1) tO qA al bR))&&(chkTr (unpackSw yf) s6 qA al bR)))&&((((chkTr (unpackSw 0x59a71442010288e28851469a38e0828202085dc7564621448d02ca4da36049931f) pU pX al ct)&&(chkTr (unpackSw 0xc25542486ce3da86071108651820c69239e82460d) 53687296050 nZ al bd))&&(chkTr (unpackSw 0x3943024203c845a81778584b8dd2161842dc0931595db) 24702091287 vr al fe))&&(fe.all (fun a=>ac.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Kc:X 170601 ag 4:=U _ (G (G (G ph))) (Z (H (G (G ph))) Kb)
-lemma Kd:X oc ag 8:=O (F (G (G ph))) (E xL (E z5 (E Kc (E (Y 4031 uo) J)))) (by decide +kernel)
-lemma Dl:X qc ag 8:=U _ (I (G (G ph))) (Z (G (H (G ph))) Kd)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ag:X mh ag 10:=O (H (H (G ph))) (E xM (E (Y 4031 uq) (E CV (E Dk (E Ke (E Dl (E xk J))))))) (by decide +kernel)
-lemma Kp:T mh ax 10 nD:=rootFree_of_subRefuteFrom _ (Z (F (F (G pf))) Ag)
-lemma Kn:T mh au 10 pN:=N (F (H (G ph))) (E xO J) (by decide +kernel)
-lemma Kf:X Ey INP_ALL 3:=U _ (I (H (G ph))) (Y 1614 zP)
-lemma Km:X 698781696 INP_ALL 3:=U _ (G (F (G ph))) (Y 1628 Kf)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ko:T mh ad 10 lz:=N (H (F (G ph))) (E (Y 4087 wE) (E Ac (E (Y 4087 ut) (E z7 (E (Y 4087 uX) (E (Y 4087 CC) (E (Y 4087 um) (E Dd (E (Y 4087 uq) (E (Y 4087 Km) J)))))))))) (expandR mh rH rI lX oY 7 (Rq mh rH jz ad lz lX oY 0x9a38e4924961861 10) Kl (all_first t8 (Fn mh rH rI lX oY 9) 9 Kk (all_next t8 (Fn mh rH rI lX oY 9) 9 5 Kj (all_next t8 (Fn mh rH rI lX oY 9) 14 9 Ki (all_next t8 (Fn mh rH rI lX oY 9) 23 22 Kh Kg)))))
-lemma Kq:T mh ad 10 pN:=B lQ (F (G (F o8))) Kn (rootFree_reqMono (F (F (G ph))) Ko)
-lemma Kt:T mh ad 10 nD:=B lF (G (I (H pf))) Kp Kq
-lemma Kv:T mh ad 10 s9:=B lG (H (F (H pf))) Kr (rootFree_reqMono (I (F (G ph))) Kt)
-lemma Kw:T mh ad 10 []:=B l5 (G (H (F o8))) Ku Kv
-lemma Dm:X mh ad 10:=subRefuteFrom_of_rootFree Kw
-lemma Aj:X pD ad 10:=U _ (G (I (G ph))) (Z (H (I (G ph))) Dm)
-lemma Dn:X sK ah 8:=U _ (F (I (G ph))) (Z (I (I (G ph))) C3)
-lemma Ah:X sK ad 8:=U _ (G (G (H ph))) (Z (H (G (H ph))) Dn)
-lemma Dp:X 29451202560 ad 8:=U _ (F (G (H ph))) (Z (I (G (H ph))) Ah)
-lemma Kx:T qX af 9 []:=N (G (H (H ph))) (E CJ J) (by decide +kernel)
-lemma Ky:T qX INP_ALL 9 nd:=N (H (H (H ph))) (E ut J) (by decide +kernel)
-lemma Kz:T qX INP_ALL 9 []:=B lV (I (H (G pb))) Kx Ky
-lemma Do:X qX INP_ALL 9:=subRefuteFrom_of_rootFree Kz
-lemma KA:X 63366475835 INP_ALL 9:=U _ (F (H (H ph))) (Y 3933 Do)
-lemma KK:T m6 ax 11 []:=N (I (H (H ph))) (E (Z (I (F (G pf))) Dp) (E (Z (I (F (G pf))) Ah) (E (Y 4023 KA) (E (Y 4023 wG) (E (Y 4023 uq) (E (Z (F (F (G pf))) xF) J)))))) (by decide +kernel)
-lemma xW:X nF INP_ALL 8:=U _ (G (F (H ph))) (Y 3751 wM)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KI:T m6 ap 11 ml:=N (H (F (H ph))) (E (Y 3063 xW) (E (Y 3063 zA) (E (Y 3063 ur) (E (Y 3063 CM) (E (Z (I (F (I pe))) xE) J))))) (by decide +kernel)
-lemma KG:T m6 aC 11 l9:=N (F (F (H ph))) (E xU J) (by decide +kernel)
-lemma Dq:X 54774411315 al 9:=U _ (I (F (H ph))) (Z (G (H (H pe))) CL)
-lemma KE:T m6 aQ 11 nT:=N (G (I (H ph))) (E (Z (G (F (H o8))) Dq) J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KF:T m6 ad 11 mz:=N (H (I (H ph))) (E (Y 4087 CN) (E (Y 4087 xW) (E Dp (E Ah (E ww (E (Y 4087 wG) (E (Y 4087 ur) (E (Y 4087 zY) (E (Y 4087 uq) J))))))))) (expandR m6 sp sq lv pG 8 (Rq m6 sp jH ad mz lv pG 0x249249238a28a1 11) KD (all_first Ai (Fn m6 sp sq lv pG 10) 8 KC KB))
-lemma KH:T m6 ad 11 nT:=B mt (G (F (F o8))) KE (rootFree_reqMono (F (I (H ph))) KF)
-lemma KJ:T m6 ad 11 l9:=B lG (H (F (H pf))) KG (rootFree_reqMono (I (I (H ph))) KH)
-lemma KL:T m6 ad 11 ml:=B lV (F (H (F o8))) KI (rootFree_reqMono (G (G (F ph))) KJ)
-lemma KM:T m6 ad 11 []:=B lF (G (I (H pf))) KK KL
-lemma Ak:X m6 ad 11:=subRefuteFrom_of_rootFree KM
-lemma Rz:T lw au 14 oe:=N (H (G (F ph))) (E (Z (F (F (G o5))) xH) (E (Z (F (G (F ph))) uJ) (E xO (E (Z (F (G (F ph))) Aj) (E (Z (F (G (F ph))) Ak) J))))) (by decide +kernel)
-lemma KN:X 26850203200 ad 6:=U _ (I (G (F ph))) (Z (G (G (F pg))) Dc)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Dr:X ow au 9:=O (G (H (F ph))) (E (Z (F (F (G o5))) wi) (E (Y 3575 yC) (E (Y 3575 zP) (E (Z (F (G (F ph))) KN) J)))) (by decide +kernel)
-lemma KO:X p6 ap 9:=U _ (H (H (F ph))) (Z (F (H (F ph))) Dr)
-lemma KT:X tN ap 10:=O (I (H (F ph))) (E KO J) (by decide +kernel)
-lemma Ds:X uv ad 4:=U _ (G (F (F ph))) (Z (F (H (G pa))) xj)
-lemma KP:X sJ aG 6:=O (H (F (F ph))) J (by decide +kernel)
-lemma Dt:X uh ap 6:=U _ (F (F (F ph))) (Z (I (F (F ph))) KP)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KQ:T qq ap 11 []:=N (G (I (F ph))) (E (Z (I (G (I pe))) xS) (E (Z (I (G (I pe))) uI) (E (Z (I (G (I pe))) BT) (E (Z (I (G (I pe))) Ds) (E (Z (I (G (I pe))) B0) (E (Z (I (G (I pe))) xd) (E (Y 3063 zr) (E Dt (E (Z (I (F (I pe))) wC) J))))))))) (by decide +kernel)
-lemma KR:T qq ad 11 nd:=N (H (I (F ph))) (E xR J) (by decide +kernel)
-lemma KS:T qq ad 11 []:=B lV (F (H (F o8))) KQ KR
-lemma Dv:X qq ad 11:=subRefuteFrom_of_rootFree KS
-lemma Du:X so ap 9:=O (F (I (F ph))) (E (Z (I (F (I pe))) u3) (E Dt J)) (by decide +kernel)
-lemma KU:X 64356093691 ap 10:=O (I (I (F ph))) (E Du J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RA:T lw ap 14 oi:=N (G (G (I ph))) (E uH (E CS (E (Z (I (G (I pe))) uJ) (E (Z (I (F (I pe))) Di) (E KT (E (Z (I (G (I pe))) Dv) (E KU (E (Z (I (G (I pe))) uI) (E (Y 3063 wB) J))))))))) (by decide +kernel)
-lemma KV:X 13958696960 ac 4:=U _ (H (G (I ph))) (Z (H (G (H o7))) xh)
-lemma KW:X rW az 8:=O (F (G (I ph))) (E (Z (G (H (G o4))) wi) (E (Z (H (H (G o4))) y6) (E (Z (H (H (G o4))) KV) J))) (by decide +kernel)
-lemma Dw:X 22554084693 ax 8:=U _ (I (G (I ph))) (Z (G (H (I ph))) KW)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RB:T lw ax 14 og:=N (H (H (I ph))) (E (Z (F (F (G pf))) wJ) (E (Z (I (F (G pf))) Aj) (E (Z (F (F (G pf))) Ag) (E (Z (I (F (G pf))) Ak) (E (Z (F (F (G pf))) xF) (E (Z (F (F (G pf))) Dk) (E Dw J))))))) (by decide +kernel)
-lemma K0:X tO al 8:=U _ (F (H (I ph))) (Z (G (I (G o9))) xr)
-lemma K1:X s6 al 8:=U _ (I (H (I ph))) (Z (G (I (G o9))) xr)
-lemma K2:X pU al 6:=U _ (G (F (I ph))) (Z (H (I (G o6))) yS)
-lemma K3:X 53687296050 al 6:=U _ (H (F (I ph))) (Z (H (F (G o6))) u0)
-lemma K4:X 24702091287 al 6:=U _ (F (F (I ph))) (Z (I (F (I ph))) BQ)
-abbrev Al:List St:=(Rt qF 3223015443 jS al lB qJ 0x269a69249218a28a2 11).flatMap (kidsL qF lB qJ 10)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KZ:(Rt qF 3223015443 jS al lB qJ 0x269a69249218a28a2 11).all (fun s=>!isGoalW 3223015443 s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KY:(Al.take 32).all (Fn qF 3223015443 55847428132 lB qJ 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma KX:(Al.drop 32).all (Fn qF 3223015443 55847428132 lB qJ 10)=true:=by decide +kernel
-abbrev wP:List St:=(Rq lw mT j0 ad nL lr 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14).flatMap (kidsL lw lr 0x820820820820820820820820820820 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Lp:(Rq lw mT j0 ad nL lr 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Lo:(wP.take 7).all (Fn lw mT mU lr 0x820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ln:((wP.drop 7).take 2).all (Fn lw mT mU lr 0x820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Lm:(wP.drop 9).all (Fn lw mT mU lr 0x820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pj:((((((((((chkTr (unpackSw 0x5543ce8600c22486da) 53687296000 vb al ff)&&(ff.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x546547d41587588d801530f60379b4a118912140f71588359b2890db3cf6e1855543249) sW tX al bN))&&(checkNodeS qF 3223015443 55847428132 lB qJ 0x269a69249218a28a2 11 jS))&&((((chkKill qF 11 14 aQ)&&(checkNodeS m7 sS sr lB 32 33 10 jT))&&(checkNodeS m7 sS sr lB 32 33 10 cp))&&(checkNodeS m7 sS sr lB 32 34 10 d1)))&&((((checkNodeS m7 sS sr lB 32 32 10 jU)&&(checkNodeS m7 sS sr lB nf 8804579 10 jV))&&(lN.all (fun r=>[lQ,lF,l5,lV].contains r)))&&(me.all (fun r=>sP.contains r))))&&((((checkNodeS oX Ez 25436196 mk nf 8534113 8 jW)&&(chkTr (unpackSw r5) rz ny INP_ALL fg))&&(checkNodeS oX Ez 25436196 mk qH 137378 8 jX))&&(chkTr (unpackSw vX) AU rz INP_ALL jY)))&&(((((((chkTr (unpackSw 0x41259871e28c1068a4) 664694784 qP INP_ALL ec)&&(checkNodeS oX Ez 25436196 mk oF 0x8618618a28a2 8 jZ))&&(chkTr (unpackSw rJ) p6 ow ad fh))&&(fh.all (fun a=>ad.contains a)))&&((((chkTr (unpackSw 0x20d1df2532c729918108e0600d415f11a02080f7cf8558cd89b78e39135b3d745941d31a5174d75d359c49c69975d) 20406153235 62415 INP_ALL eA)&&(checkNodeS lw mT mU lr 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14 j0))&&(chkTr (unpackSw 0x39b31d41a3dc45e35949759421b19a29925c2de1dd0051027a38a0) lU lU aE cR))&&(cR.all (fun a=>ar.contains a))))&&((((chkTr (unpackSw 0x34b40838730944c3ca4d75136457026816037466c47e381f) lU lU aV cS)&&(cS.all (fun a=>aE.contains a)))&&(chkKill lU 10 14 aV))&&(chkTr (unpackSw 0x64d60e7527116d068f1c77df0414ce48d5d259155050f34d) pC m4 cT bV)))&&((((chkKill pC 10 14 cT)&&(chkKill nF 10 14 az))&&(chkKill mo 12 14 aA))&&(chkTr (unpackSw 0x68f60e6d071174d6524945d420f1922502912ce1cd0021427a08e0) pE pE aB bB))))&&(((((((chkTr (unpackSw 0x5e3466527e44d81cc15944174d8df5d32c711d41d0dc3dc09b39b) ny ny aB aO)&&(checkNodeS mE rF sk lW nl 597321954 11 j1))&&(aB.all (fun a=>ag.contains a)))&&(chkKill mE 11 14 aB))&&((((chkKill qF 11 14 bo)&&(bo.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x40f38d4e05a151f4a35e456271b69928920706011f0a30211640e2) tO s6 ac cA))&&(chkTr (unpackSw s4) 224694 qA ac bW)))&&((((chkTr (unpackSw 0x6036465f7e34e21e116474d8d15d02cf01f79d49c19b1235842830e22550a1) ss tj ao fj)&&(fj.all (fun a=>al.contains a)))&&(checkNodeS lM n4 n5 lu 32 34 11 fk))&&(aM.all (fun a=>ao.contains a))))&&((((chkTr (unpackSw 0x35a1d431c6107a219600448a45e2d839b21541d297) 60129775160 rg ah cI)&&(chkTr (unpackSw 0x2d97478df1415d344d25c1da29d21b) sy sy ag b6))&&(checkNodeS nM tp tq lx nf 9312354 8 j2))&&(checkNodeS nM tp tq lx 32 32 8 j3))))&&(((((((checkNodeS EA 302059712 151037440 lw 32 32 6 j4)&&(chkTr (unpackSw 0x10671e28c5988a4412) 721599168 EA INP_ALL j5))&&(checkNodeS nM tp tq lx pp uD 8 j6))&&(chkTr (unpackSw 0x4443013c63823434055dc49955e51a4db59d2ca2088e2820) pY qA ak bW))&&((((chkTr (unpackSw wV) ui pY ak cU)&&(cU.all (fun a=>ak.contains a)))&&(checkNodeS nM tp tq lx 32 31 8 db))&&(chkTr (unpackSw vY) ux rx INP_ALL dx)))&&((((checkNodeS nM tp tq lx lG vF 8 j7)&&(oH.all (fun r=>[mi,nr,lF].contains r)))&&(chkTr (unpackSw mO) vZ nM INP_ALL j8))&&(chkTr (unpackSw px) 29444126400 vZ INP_ALL j9)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma K5:X 53687296000 al 4:=U _ (G (G (G pj))) (Z (H (G (G pj))) A5)
-lemma K6:X sW al 4:=U _ (F (G (G pj))) (Z (G (I (G o7))) xg)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma wO:X qF al 11:=O (I (G (G pj))) (E K0 (E xm (E xr (E K1 (E Dq (E K2 (E K3 (E K4 (E K5 (E xg (E K6 J))))))))))) (expandR qF 3223015443 55847428132 lB qJ 8 (Rt qF 3223015443 jS al lB qJ 0x269a69249218a28a2 11) KZ (all_first Al (Fn qF 3223015443 55847428132 lB qJ 10) 32 KY KX))
-lemma RC:T lw aQ 14 [63,rR,nr,mi,mq,lF,l5,lQ,lV,lG]:=killP (G (H (G pj))) (Z (G (F (H o8))) wO)
-lemma Ld:T m7 ax 10 []:=N (H (H (G pj))) (E Dw J) (by decide +kernel)
-lemma Lb:T m7 ap 10 ml:=N (F (H (G pj))) (E uY J) (by decide +kernel)
-lemma K9:T m7 aF 10 l9:=N (I (H (G pj))) (E BS J) (by decide +kernel)
-lemma K7:T m7 au 10 me:=N (G (F (G pj))) (E Dr J) (by decide +kernel)
-lemma K8:T m7 ad 10 lN:=N (H (F (G pj))) (E uG (E wK (E Ds (E Af J)))) (by decide +kernel)
-lemma La:T m7 ad 10 me:=B lQ (F (G (F o8))) K7 (rootFree_reqMono (F (F (G pj))) K8)
-lemma Lc:T m7 ad 10 l9:=B l5 (G (H (F o8))) K9 (rootFree_reqMono (I (F (G pj))) La)
-lemma Le:T m7 ad 10 ml:=B lV (F (H (F o8))) Lb (rootFree_reqMono (G (G (F ph))) Lc)
-lemma Lf:T m7 ad 10 []:=B lF (G (I (H pf))) Ld Le
-lemma Lq:X m7 ad 10:=subRefuteFrom_of_rootFree Lf
-lemma Lj:T oX ad 8 []:=N (G (I (G pj))) (E (Y 4087 wv) (E (Y 4087 xy) (E z7 (E ww J)))) (by decide +kernel)
-lemma u8:X rz INP_ALL 5:=U _ (H (I (G pj))) (Y 2261 wy)
-lemma Lh:T oX ak 8 nN:=N (F (I (G pj))) (E (Y 4094 uo) (E (Y 4094 u8) (E w1 J))) (by decide +kernel)
-lemma Dx:X AU INP_ALL 5:=U _ (I (I (G pj))) (Y 469 u8)
-lemma Lg:X 664694784 INP_ALL 6:=U _ (G (G (H pj))) (Y 1500 BV)
-lemma Li:T oX INP_ALL 8 [63,mR]:=N (H (G (H pj))) (E wy (E uo (E u8 (E Dx (E wv (E xv (E xy (E Lg J)))))))) (by decide +kernel)
-lemma Lk:T oX INP_ALL 8 nN:=B 63 (F (G (F pa))) Lh Li
-lemma Ll:T oX INP_ALL 8 []:=B mR (H (H (F pa))) Lj Lk
-lemma Dy:X oX INP_ALL 8:=subRefuteFrom_of_rootFree Ll
-lemma Lr:X p6 ad 8:=U _ (F (G (H pj))) (Z (I (G (H pj))) Af)
-lemma Ls:X 20406153235 INP_ALL 6:=U _ (G (H (H pj))) (Y 967 xJ)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RD:T lw ad 14 nL:=N (H (H (H pj))) (E uJ (E Aj (E Lq (E (Y 4087 zZ) (E (Y 4087 xV) (E Ak (E wK (E xS (E uI (E (Y 4087 Dy) (E (Y 4087 wB) (E (Y 4087 wz) (E (Y 4087 xW) (E Df (E Lr (E Dm (E Ad (E (Y 4087 ur) (E (Y 4087 zY) (E (Y 4087 Ls) J)))))))))))))))))))) (expandR lw mT mU lr 0x820820820820820820820820820820 11 (Rq lw mT j0 ad nL lr 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14) Lp (all_first wP (Fn lw mT mU lr 0x820820820820820820820820820820 13) 7 Lo (all_next wP (Fn lw mT mU lr 0x820820820820820820820820820820 13) 7 2 Ln Lm)))
-lemma Am:X lU aE 10:=U _ (F (H (H pj))) (Z (I (H (H pj))) zK)
-lemma Dz:X lU aV 10:=U _ (G (F (H pj))) (Z (H (F (H pj))) Am)
-lemma RE:T lw aV 14 [63,rR,mR,mi,mq,lF,mt,lQ,lV,lG]:=killP (F (F (H pj))) Dz
-lemma Lt:X pC cT 10:=U _ (I (F (H pj))) (Z (F (I (F pe))) z3)
-lemma RF:T lw cT 14 [63,rR,mR,mi,mq,lF,mt,l5,lQ,lV]:=killP (G (I (H pj))) Lt
-lemma RG:T lw az 14 [63,rR,mR,mi,mq,lF,mt,l5,lV,lG]:=killP (H (I (H pj))) Bg
-lemma RH:T lw aA 14 [63,rR,mR,mi,mq,lF,mt,l5,lQ,lG]:=killP (F (I (H pj))) (Z (G (F (F o5))) u6)
-lemma Lu:X pE aB 7:=U _ (I (I (H pj))) (Z (I (H (G o2))) wg)
-lemma Lv:X ny aB 7:=U _ (G (G (F pj))) (Z (I (G (F o3))) t6)
-lemma Lw:X mE aB 11:=O (H (G (F pj))) (E (Z (G (F (I o7))) xQ) (E Lu (E (Z (F (G (F pj))) xM) (E (Z (F (G (F pj))) z5) (E Lv J))))) (by decide +kernel)
-lemma RI:T lw aB 14 [63,rR,mR,mi,mq,mt,l5,lQ,lV,lG]:=killP (I (G (F pj))) Lw
-lemma RJ:T lw bo 14 [63,rR,mR,mi,mq,lF,l5,lQ,lV,lG]:=killP (G (H (F pj))) (Z (H (H (F pj))) wO)
-lemma Ml:X tO ac 8:=U _ (F (H (F pj))) (Z (H (G (F o9))) zo)
-lemma DH:X 224694 ac 8:=U _ (I (H (F pj))) (Z (I (G (H pf))) xQ)
-lemma An:X ss ao 8:=U _ (G (F (F pj))) (Z (H (F (F pj))) CW)
-lemma LM:T lM aM 11 []:=N (F (F (F pj))) (E (Z (I (F (F pj))) An) J) (by decide +kernel)
-lemma LJ:X 60129775160 ah 7:=U _ (G (I (F pj))) (Z (F (H (F pc))) xF)
-lemma DA:X sy ag 4:=U _ (H (I (F pj))) (Z (F (F (H o3))) yl)
-lemma LE:T nM ag 8 []:=N (F (I (F pj))) (E (Y 4031 CP) (E (Y 4031 wF) (E xL (E DA J)))) (by decide +kernel)
-lemma LC:T nM ac 8 ml:=N (I (I (F pj))) (E yy J) (by decide +kernel)
-lemma Lx:X EA INP_ALL 6:=O (G (G (I pj))) (E wx J) (by decide +kernel)
-lemma wQ:X 721599168 INP_ALL 6:=U _ (H (G (I pj))) (Y 1750 Lx)
-lemma LA:T nM ae 8 sM:=N (F (G (I pj))) (E wl (E (Y 4079 wQ) J)) (by decide +kernel)
-lemma Ao:X pY ak 8:=U _ (I (G (I pj))) (Z (I (G (H pf))) xQ)
-lemma xX:X ui ak 8:=U _ (G (H (I pj))) (Z (H (H (I pj))) Ao)
-lemma Ly:T nM ak 8 oH:=N (F (H (I pj))) (E xX J) (by decide +kernel)
-lemma xY:X ux INP_ALL 5:=U _ (I (H (I pj))) (Y 2701 w6)
-lemma Lz:T nM INP_ALL 8 sT:=N (G (F (I pj))) (E wm (E xY (E wy (E xz (E wF (E wQ J)))))) (by decide +kernel)
-lemma LB:T nM INP_ALL 8 oH:=B 63 (F (G (F pa))) Ly Lz
-lemma LD:T nM INP_ALL 8 sM:=B mi (I (G (F pa))) LA (rootFree_reqMono (H (F (I pj))) LB)
-lemma LF:T nM INP_ALL 8 ml:=B nr (G (G (F pa))) LC LD
-lemma LG:T nM INP_ALL 8 []:=B lF (I (G (H pd))) LE LF
-lemma uM:X nM INP_ALL 8:=subRefuteFrom_of_rootFree LG
-lemma Ap:X vZ INP_ALL 8:=U _ (F (F (I pj))) (Y 2775 uM)
-lemma xZ:X 29444126400 INP_ALL 8:=U _ (I (F (I pj))) (Y 2806 Ap)
-abbrev Au:List St:=(Rq lM n4 ko INP_ALL mB lu 0x820820820820820820820820 0x9659659659249228a28a28a2 11).flatMap (kidsL lM lu 0x820820820820820820820820 10)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma LW:(Rq lM n4 ko INP_ALL mB lu 0x820820820820820820820820 0x9659659659249228a28a28a2 11).all (fun s=>!isGoalW n4 s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma LV:(Au.take 18).all (Fn lM n4 n5 lu 0x820820820820820820820820 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma LU:(Au.drop 18).all (Fn lM n4 n5 lu 0x820820820820820820820820 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pk:((((((((((chkTr (unpackSw 0x49701d62318b30579159411a72028840288e04e64e36051609c6a220a3848105d61627502ca45c8c40d06d03e2) ou rj ah fl)&&(fl.all (fun a=>aq.contains a)))&&(checkNodeS v0 11039473792 17314129408 lw 0 0 6 []))&&(chkTr (unpackSw 0xc76cb5493cc8480411c76454c33467c110d28c71158f41288601918c61249b31e79e09b68f39881815e464) 241338 v0 INP_ALL ka))&&((((chkTr (unpackSw 0x5f0930c710d1591e22162902dc3193643983dc41245e49f4e05205625a45da61f6616a06e27217607e3824) 44711451200 241338 INP_ALL kb)&&(chkTr (unpackSw 0x2121cf24e2d129018d0a40610e016312201f8117d284f8d088e78d38e3503d14515184d85585d769e65e6de75d) 45097331328 oo INP_ALL dG))&&(checkNodeS lM n4 n5 lu pG 0x259219658a28e3 11 kc))&&(ah.all (fun a=>a==mq||aM.contains a))))&&((((chkTr (unpackSw rN) m4 nF ay cV)&&(cV.all (fun a=>aC.contains a)))&&(checkNodeS lM n4 n5 lu 32 33 11 fm))&&(chkTr (unpackSw vA) ss rZ ai bf)))&&((((chkTr (unpackSw oq) ui ss ai bf)&&(bf.all (fun a=>ai.contains a)))&&(checkNodeS lM n4 n5 lu pp 2210 11 kd))&&(chkTr (unpackSw 0x7928587de80c88660e6d468870249050a58401108b387) pA pA al da)))&&(((((((da.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x3dc4d33597df0411c764d41d45e39b) pA pA ag cW))&&(cW.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x25355f0c18476d93cd2975a319f49f1d44e02d85e4215521) oV pw ag a5))&&((((checkNodeS lM n4 n5 lu oF 0x9a49249228a1 11 ke)&&(chkTr (unpackSw 0x7c884a88b08680c22439269e518787) mD q1 af fn))&&(fn.all (fun a=>af.contains a)))&&(checkNodeS EB 839385299 29625376 lx pp pp 7 kf)))&&((((chkTr (unpackSw 0x3104c858b50948a5cc54761c1e02a32211a22e425f0047a2) v2 EB INP_ALL kg)&&(chkTr (unpackSw 0x7a018849400275268f6d060e71164d) 61203521145 v2 INP_ALL kh))&&(checkNodeS lM n4 n5 lu lG 38177229089 11 kk))&&(chkTr (unpackSw 0x68271474860e6e008611814c0120e40482182972d71912631d451748f5613924123df8248a4) mD om al bj)))&&((((checkNodeS lM n4 n5 lu pp uD 11 kl)&&(checkNodeS lM n4 n5 lu 32 34 11 db))&&(chkTr (unpackSw 0x5d7de1db35c4d90d185224f54d88628358108682422439269e51f00678c1a431261e4a48d8) ou mH ac bY))&&(checkNodeS lM n4 n5 lu 32 33 11 km))))&&(((((((chkTr (unpackSw 0x51820c08639269e824) ou mH INP_ALL eI)&&(chkTr (unpackSw 0x8e15004f0110d210d81a8dc7db79d85e8995085ca4c948b54c587) v3 pH INP_ALL c6))&&(chkTr (unpackSw qW) v4 v3 INP_ALL kn))&&(chkTr (unpackSw 0x2e419f2622211e02a316401f0e20a1060123) q3 pE INP_ALL cD))&&((((chkTr (unpackSw 0x1631240e206001f0a175d4515d72cb) q4 ny INP_ALL fg)&&(checkNodeS lM n4 n5 lu 0x820820820820820820820820 0x9659659659249228a28a28a2 11 ko))&&(mB.all (fun r=>[nr,63,mi,mq,lF,mt,lQ,lV,lG].contains r)))&&(l8.all (fun r=>[mi,63,mq,lF,mt,lQ,lV,lG].contains r))))&&((((mJ.all (fun r=>[mt,lF,lQ,lV,lG].contains r))&&(chkTr (unpackSw 0x45f3223e43a03614235d949c55e51a4db59d74760a6cc68864970b2e21a425f2211e02a31620240df0a0061123) r3 ol ao a2))&&(chkTr (unpackSw 0x8d280e78f7cd89085108200210420818828a75268d60e64f7116d0410514494596) v5 r3 ac fo))&&(fo.all (fun a=>ao.contains a))))&&((((chkTr (unpackSw 0x4123d28a48641d42151932982572d60540950131160d815771e6de) pU v5 ac fp)&&(fp.all (fun a=>ac.contains a)))&&(checkNodeS lw mT mU lr mn 2859954489701 14 kp))&&(chkTr (unpackSw 0x51459325c21a2991db2de19d0d008e10d04f15201182089f) lU lU aR cR))))&&(((((((chkKill lU 10 14 aR)&&(checkNodeS si 1410420753 21496070148 tm 32 32 9 cP))&&(chkTr (unpackSw 0x35340738d3014593df4d858c5194865de5646597096816037416e11cc2071852c52630410860e07e481f7a4) sR si ay fq))&&(fq.all (fun a=>ap.contains a)))&&((((chkTr (unpackSw vY) pC nF ay cV)&&(chkTr (unpackSw l3) sn so ay fr))&&(fr.all (fun a=>ap.contains a)))&&(chkTr (unpackSw l3) qq qq ai dc)))&&((((dc.all (fun a=>ad.contains a))&&(chkTr (unpackSw 0x21d2d71d118526375564f6036e14543023e04865640df) 224694 qn ai a3))&&(chkTr (unpackSw 0x58c70940810788b28a51e39a09980921c4541538cc2d604d7c81d00df84a787) om qR aj bT))&&(chkTr (unpackSw 0x8495470c86ca24c3cb79b49901a60c19e31d8d55cc1544578a159b1207092954217c34da64834380f509689) 50163878784 v4 INP_ALL kq)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma LK:X ou ah 9:=U _ (G (G (G pk))) (Z (H (G (G pk))) CH)
-lemma LH:X v0 INP_ALL 6:=O (F (G (G pk))) J (by decide +kernel)
-lemma LI:X 241338 INP_ALL 6:=U _ (I (G (G pk))) (Y 1718 LH)
-lemma DB:X 44711451200 INP_ALL 6:=U _ (G (H (G pk))) (Y 3719 LI)
-lemma LL:X 45097331328 INP_ALL 5:=U _ (H (H (G pk))) (Y 1827 yN)
-lemma LN:T lM ah 11 [mq]:=N (F (H (G pk))) (E Cn (E LJ (E (Y 3583 uM) (E (Y 3583 xZ) (E (Y 3583 wm) (E (Y 3583 xY) (E LK (E (Y 3583 DB) (E (Y 3583 LL) J))))))))) (by decide +kernel)
-lemma Mg:T lM ah 11 []:=B mq (I (H (G pk))) LM LN
-lemma DC:X m4 ay 9:=U _ (G (F (G pk))) (Z (H (F (G pk))) xU)
-lemma LO:T lM ay 11 mj:=N (F (F (G pk))) (E DC J) (by decide +kernel)
-lemma Aq:X ss ai 8:=U _ (I (F (G pk))) (Z (H (H (H o6))) yV)
-lemma Ar:X ui ai 8:=U _ (G (I (G pk))) (Z (H (I (G pk))) Aq)
-lemma LP:T lM ai 11 AV:=N (F (I (G pk))) (E Aq (E Ar J)) (by decide +kernel)
-lemma Me:T lM ai 11 mj:=B rR (I (G (G pg))) LO LP
-lemma As:X pA al 9:=U _ (I (I (G pk))) (Z (G (G (H pk))) CR)
-lemma DD:X pA ag 9:=U _ (H (G (H pk))) (Z (F (G (H pk))) As)
-lemma LQ:X oV ag 6:=U _ (I (G (H pk))) (Z (I (F (G o6))) wq)
-lemma Mc:T lM ag 11 lO:=N (G (H (H pk))) (E DD (E (Y 4031 Ap) (E (Y 4031 xZ) (E xK (E xL (E (Y 4031 CF) (E LQ (E DA J)))))))) (by decide +kernel)
-lemma DF:X mD af 8:=U _ (H (H (H pk))) (Z (F (H (H pk))) zJ)
-lemma DE:X EB INP_ALL 7:=O (I (H (H pk))) (E zt (E CZ J)) (by decide +kernel)
-lemma At:X v2 INP_ALL 7:=U _ (G (F (H pk))) (Y 3291 DE)
-lemma LR:X 61203521145 INP_ALL 7:=U _ (H (F (H pk))) (Y 3763 At)
-lemma Ma:T lM af 11 lE:=N (F (F (H pk))) (E yZ (E u3 (E uU (E DF (E (Y 3071 LR) (E (Y 3071 At) J)))))) (by decide +kernel)
-lemma LS:X mD al 9:=U _ (I (F (H pk))) (Z (F (I (G pf))) uL)
-lemma L8:T lM al 11 lL:=N (G (I (H pk))) (E As (E LS J)) (by decide +kernel)
-lemma L6:T lM ao 11 mJ:=N (F (F (F pj))) (E An J) (by decide +kernel)
-lemma L4:T lM ak 11 mY:=N (H (I (H pk))) (E xX J) (by decide +kernel)
-lemma L2:T lM ae 11 mW:=N (F (F (G pk))) (E CQ J) (by decide +kernel)
-lemma LT:X ou ac 9:=U _ (F (I (H pk))) (Z (F (G (G o9))) zi)
-lemma L0:T lM ac 11 l8:=N (I (I (H pk))) (E LT J) (by decide +kernel)
-lemma LX:X ou INP_ALL 8:=U _ (G (G (F pk))) (Y 1973 zF)
-lemma DG:X v3 INP_ALL 6:=U _ (H (G (F pk))) (Y 2397 xv)
-lemma x8:X v4 INP_ALL 6:=U _ (F (G (F pk))) (Y 1703 DG)
-lemma LY:X q3 INP_ALL 5:=U _ (I (G (F pk))) (Y 2262 xz)
-lemma LZ:X q4 INP_ALL 5:=U _ (G (H (F pk))) (Y 2261 wy)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma L1:T lM INP_ALL 11 mB:=N (H (H (F pk))) (E wN (E LX (E xN (E wM (E uM (E Ap (E xZ (E DB (E DG (E x8 (E Ab (E yz (E LY (E LZ (E wx (E yG J)))))))))))))))) (expandR lM n4 n5 lu 0x820820820820820820820820 8 (Rq lM n4 ko INP_ALL mB lu 0x820820820820820820820820 0x9659659659249228a28a28a2 11) LW (all_first Au (Fn lM n4 n5 lu 0x820820820820820820820820 10) 18 LV LU))
-lemma L3:T lM INP_ALL 11 l8:=B nr (G (G (F pa))) L0 (rootFree_reqMono (F (H (F pk))) L1)
-lemma L5:T lM INP_ALL 11 mW:=B mi (I (G (F pa))) L2 (rootFree_reqMono (I (H (F pk))) L3)
-lemma L7:T lM INP_ALL 11 mY:=B 63 (F (G (F pa))) L4 L5
-lemma L9:T lM INP_ALL 11 mJ:=B mq (H (G (G pb))) L6 L7
-lemma Mb:T lM INP_ALL 11 lL:=B mt (G (F (G pb))) L8 (rootFree_reqMono (G (F (F pk))) L9)
-lemma Md:T lM INP_ALL 11 lE:=B lV (I (H (G pb))) Ma (rootFree_reqMono (H (I (H pg))) Mb)
-lemma Mf:T lM INP_ALL 11 lO:=B lF (I (G (H pd))) Mc Md
-lemma Mh:T lM INP_ALL 11 mj:=B lG (F (F (F pd))) Me (rootFree_reqMono (H (F (F pe))) Mf)
-lemma Mi:T lM INP_ALL 11 []:=B lQ (H (H (G pb))) Mg Mh
-lemma wR:X lM INP_ALL 11:=subRefuteFrom_of_rootFree Mi
-lemma Mj:X r3 ao 6:=U _ (H (F (F pk))) (Z (H (F (F o3))) we)
-lemma Mk:X v5 ac 6:=U _ (F (F (F pk))) (Z (I (F (F pk))) Mj)
-lemma Mm:X pU ac 6:=U _ (G (I (F pk))) (Z (H (I (F pk))) Mk)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RK:T lw ac 14 nJ:=N (F (I (F pk))) (E Ml (E DH (E Cl (E wu (E (Y 4091 wR) (E Mm (E uF J))))))) (by decide +kernel)
-lemma Mn:X lU aR 10:=U _ (I (I (F pk))) (Z (I (H (H pj))) zK)
-lemma RL:T lw aR 14 [63,nr,mR,mi,mq,lF,mt,lQ,lV,lG]:=killP (G (G (I pk))) Mn
-lemma Mo:X si ap 9:=O (H (G (I pk))) (E uH J) (by decide +kernel)
-lemma DI:X sR ay 9:=U _ (F (G (I pk))) (Z (I (G (I pk))) Mo)
-lemma MH:X pC ay 9:=U _ (G (H (I pk))) (Z (H (F (G pk))) xU)
-lemma MI:X sn ay 9:=U _ (H (H (I pk))) (Z (F (H (I pk))) Du)
-lemma MJ:X qq ai 11:=U _ (I (H (I pk))) (Z (G (F (I pk))) Dv)
-lemma Aw:X 224694 ai 7:=U _ (H (F (I pk))) (Z (G (H (I o5))) uI)
-lemma DJ:X om aj 8:=U _ (F (F (I pk))) (Z (I (H (H pb))) wC)
-lemma MK:X 50163878784 INP_ALL 6:=U _ (I (F (I pk))) (Y 1651 x8)
-abbrev uN:List St:=(Rq lw mT kr ay n9 lr sj 0x9e79659a68a4924924 14).flatMap (kidsL lw lr sj 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MG:(Rq lw mT kr ay n9 lr sj 0x9e79659a68a4924924 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-abbrev uO:List St:=(uN.take 1).flatMap (kidsL lw lr sj 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma My:(uN.take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mx:(uO.take 2).all (Fn lw mT mU lr sj 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mw:((uO.drop 2).take 3).all (Fn lw mT mU lr sj 12)=true:=by decide +kernel
-abbrev wS:List St:=((uO.drop 5).take 1).flatMap (kidsL lw lr sj 11)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mt:((uO.drop 5).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mr:(wS.take 2).all (Fn lw mT mU lr sj 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mq:((wS.drop 2).take 5).all (Fn lw mT mU lr sj 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mp:(wS.drop 7).all (Fn lw mT mU lr sj 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mv:((uO.drop 5).take 1).all (Fn lw mT mU lr sj 12)=true:=(expandR lw mT mU lr sj 9 ((uO.drop 5).take 1) Mt (all_first wS (Fn lw mT mU lr sj 11) 2 Mr (all_next wS (Fn lw mT mU lr sj 11) 2 5 Mq Mp)))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mu:(uO.drop 6).all (Fn lw mT mU lr sj 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MF:(uN.take 1).all (Fn lw mT mU lr sj 13)=true:=(expandR lw mT mU lr sj 10 (uN.take 1) My (all_first uO (Fn lw mT mU lr sj 12) 2 Mx (all_next uO (Fn lw mT mU lr sj 12) 2 3 Mw (all_next uO (Fn lw mT mU lr sj 12) 5 1 Mv Mu))))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma ME:((uN.drop 1).take 3).all (Fn lw mT mU lr sj 13)=true:=by decide +kernel
-abbrev Av:List St:=((uN.drop 4).take 1).flatMap (kidsL lw lr sj 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MB:((uN.drop 4).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MA:(Av.take 2).all (Fn lw mT mU lr sj 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Mz:(Av.drop 2).all (Fn lw mT mU lr sj 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MD:((uN.drop 4).take 1).all (Fn lw mT mU lr sj 13)=true:=(expandR lw mT mU lr sj 10 ((uN.drop 4).take 1) MB (all_first Av (Fn lw mT mU lr sj 12) 2 MA Mz))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MC:(uN.drop 5).all (Fn lw mT mU lr sj 13)=true:=by decide +kernel
-abbrev Ax:List St:=(Rq mh rH kv aj lz lX mn 2513186461793 10).flatMap (kidsL mh lX mn 9)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MU:(Rq mh rH kv aj lz lX mn 2513186461793 10).all (fun s=>!isGoalW rH s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MT:(Ax.take 29).all (Fn mh rH rI lX mn 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MS:(Ax.drop 29).all (Fn mh rH rI lX mn 9)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pl:((((((((((chkTr (unpackSw 0x29121d2d11d718526370f74f6556036e140e3954573543023e05d44865641200a11630640040e28a48e07a2) 771754926 pH INP_ALL c6)&&(checkNodeS lw mT mU lr sj 0x9e79659a68a4924924 14 kr))&&(ay.all (fun a=>ai.contains a)))&&(ay.all (fun a=>aj.contains a)))&&((((chkTr (unpackSw 0x600e212488628c41271e5980a10067a418c31261e498164) qT oK au cn)&&(chkTr (unpackSw rK) rC qT aN bk))&&(bk.all (fun a=>au.contains a)))&&(checkNodeS mh rH rI lX 32 33 10 cX)))&&((((chkTr (unpackSw 0x89c12241059628a70481909f38d51320768185e0e43d255824c6c67810197da05a) rC qw aR bK)&&(checkNodeS mr qp p4 lx 32 32 9 cX))&&(checkNodeS mh rH rI lX 32 32 10 eQ))&&(chkTr (unpackSw rK) sH qm INP_ALL c7)))&&((((chkTr (unpackSw 0x48800960b30c78a59a11b41e89c0553587d63868048d0) qg rA aj bP)&&(chkTr (unpackSw 0x28c2071c771268d75164f60e6d038e34d5985134d31060810418a481f7df) 145600 qg aj cY))&&(cY.all (fun a=>aj.contains a)))&&(checkNodeS oc yg tZ lR 32 35 8 ks)))&&(((((((aE.all (fun a=>aj.contains a))&&(chkTr (unpackSw 0x544da66011841228c59e72488615e5e401349961f0d655c6e209551b6a1) ux oJ ai ce))&&(checkNodeS oc yg tZ lR 32 33 8 kt))&&(checkNodeS oc yg tZ lR nf 8796323 8 ku))&&((((aj.all (fun a=>a==lG||ay.contains a))&&(aj.all (fun a=>a==lF||aE.contains a)))&&(chkTr (unpackSw oI) qc oc aj cZ))&&(cZ.all (fun a=>aj.contains a))))&&((((chkTr (unpackSw 0x28c71e4125981068a4) ue qg aj cY)&&(chkTr (unpackSw 0x54a50958b4c75c848c1cc2c704114134d44d6597597df8df) 845 q0 aj aL))&&(checkNodeS mh rH rI lX mn 2513186461793 10 kv))&&(aj.all (fun a=>a==l5||aR.contains a))))&&((((aj.all (fun a=>a==lQ||aN.contains a))&&(chkTr (unpackSw mO) 49085340480 mh aj cN))&&(cN.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x2031c22442c52861810a10600e216312401f8157d48568d789879345175d) qy qT aN bk))))&&(((((((chkTr (unpackSw 0x2211e02622e42a319f8157d48568d8897793) uB qT aN bk)&&(checkNodeS lw mT mU lr lG 40325490916 14 kw))&&(aN.all (fun a=>aj.contains a)))&&(chkKill mo 12 14 aJ))&&((((chkKill lU 10 14 aE)&&(chkTr (unpackSw 0x68f64d6d075271160e0411c74d37df) lU lU aT cS))&&(chkKill lU 10 14 aT))&&(chkTr (unpackSw 0xe02636e15643df05a1dd65b4de3597e111d70958c40701b18960348631b7a168f51215e752) 66572251070 qE aj fs)))&&((((fs.all (fun a=>af.contains a))&&(checkNodeS ly mM mN lt pp uD 10 kx))&&(checkNodeS ly mM mN lt 32 32 10 ky))&&(checkNodeS ly mM mN lt 32 33 10 cX)))&&((((chkTr (unpackSw 0x68860e6d472074250a4905a25c418f2a12c301212441f) om om al bj)&&(checkNodeS ly mM mN lt 32 32 10 aZ))&&(aT.all (fun a=>al.contains a)))&&(chkTr (unpackSw vH) EC qm INP_ALL c7))))&&(((((((checkNodeS ly mM mN lt oF 0x965861861862 10 kz)&&(ns.all (fun r=>[lQ,63,lF,mt,l5,lG].contains r)))&&(mX.all (fun r=>[lF,63,mt,l5,lG].contains r)))&&(aj.all (fun a=>a==mt||aT.contains a)))&&((((nI.all (fun r=>[mt,63,l5,lG].contains r))&&(oZ.all (fun r=>[l5,63,lG].contains r)))&&(rL.all (fun r=>[lG,63].contains r)))&&(aD.all (fun a=>ae.contains a))))&&((((checkNodeS ly mM mN lt 32 33 10 dd)&&(chkTr (unpackSw 0x15a1140e000808e7186e460c69289678a8104153095cc59354a4c8487509287) uE pW ah cr))&&(chkTr (unpackSw 0x4994da51b55c59d5de) pY uE ah ft))&&(ft.all (fun a=>ah.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma ML:X 771754926 INP_ALL 6:=U _ (G (G (G pl))) (Y 2397 xv)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RM:T lw ay 14 n9:=N (H (G (G pl))) (E DI (E DC (E (Z (F (G (G pl))) Bw) (E MH (E MI (E (Z (F (G (G pl))) MJ) (E (Z (F (G (G pl))) z9) (E (Z (F (G (G pl))) Aw) (E (Y 2045 C6) (E (Z (I (G (G pl))) DJ) (E (Y 2045 MK) (E (Y 2045 ML) J)))))))))))) (expandR lw mT mU lr sj 11 (Rq lw mT kr ay n9 lr sj 0x9e79659a68a4924924 14) MG (all_first uN (Fn lw mT mU lr sj 13) 1 MF (all_next uN (Fn lw mT mU lr sj 13) 1 3 ME (all_next uN (Fn lw mT mU lr sj 13) 4 1 MD MC))))
-lemma x9:X qT au 8:=U _ (G (H (G pl))) (Z (G (I (G o5))) yK)
-lemma DK:X rC aN 8:=U _ (H (H (G pl))) (Z (F (H (G pl))) x9)
-lemma M1:T mh aN 10 []:=N (I (H (G pl))) (E DK J) (by decide +kernel)
-lemma MZ:T mh ay 10 mj:=rootFree_of_subRefuteFrom _ (Z (F (G (G pl))) Dj)
-lemma MX:T mh aE 10 lO:=rootFree_of_subRefuteFrom _ (Z (I (F (F o6))) Ag)
-lemma DL:X rC aR 8:=U _ (G (F (G pl))) (Z (H (I (F o6))) yY)
-lemma MM:X mr aR 9:=O (H (F (G pl))) (E DL J) (by decide +kernel)
-lemma MV:T mh aR 10 lE:=N (F (F (G pl))) (E MM J) (by decide +kernel)
-lemma Ay:X sH INP_ALL 8:=U _ (I (F (G pl))) (Y 2973 zw)
-lemma DM:X qg aj 4:=U _ (G (I (G pl))) (Z (I (G (F o7))) y3)
-lemma DN:X 145600 aj 4:=U _ (H (I (G pl))) (Z (F (I (G pl))) DM)
-lemma MP:T oc aE 8 []:=N (I (I (G pl))) (E (Z (G (G (H pl))) DN) J) (by decide +kernel)
-lemma DO:X ux ai 6:=U _ (H (G (H pl))) (Z (H (F (H o4))) uU)
-lemma MN:T oc ay 8 ml:=N (F (G (H pl))) (E (Z (F (G (G pl))) DO) J) (by decide +kernel)
-lemma MO:T oc aj 8 m0:=N (I (G (H pl))) (E DN (E (Y 4093 xY) (E (Y 4093 zO) (E (Y 4093 De) J)))) (by decide +kernel)
-lemma MQ:T oc aj 8 ml:=B lG (G (H (H pl))) MN (rootFree_reqMono (I (F (F pd))) MO)
-lemma MR:T oc aj 8 []:=B lF (H (H (H pl))) MP MQ
-lemma DP:X oc aj 8:=subRefuteFrom_of_rootFree MR
-lemma Az:X qc aj 8:=U _ (F (H (H pl))) (Z (I (H (H pl))) DP)
-lemma DQ:X ue aj 4:=U _ (G (F (H pl))) (Z (F (I (G pl))) DM)
-lemma DR:X 845 aj 4:=U _ (H (F (H pl))) (Z (G (F (G o3))) t5)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma MW:T mh aj 10 lz:=N (F (F (H pl))) (E (Y 4093 Ay) (E Az (E (Y 4093 wE) (E DQ (E DR (E (Y 4093 yA) (E (Y 4093 wm) J))))))) (expandR mh rH rI lX mn 7 (Rq mh rH kv aj lz lX mn 2513186461793 10) MU (all_first Ax (Fn mh rH rI lX mn 9) 29 MT MS))
-lemma MY:T mh aj 10 lE:=B l5 (I (F (H pl))) MV (rootFree_reqMono (G (F (F pe))) MW)
-lemma M0:T mh aj 10 lO:=B lF (H (H (H pl))) MX MY
-lemma M3:T mh aj 10 mj:=B lG (G (H (H pl))) MZ (rootFree_reqMono (H (F (F pe))) M0)
-lemma M4:T mh aj 10 []:=B lQ (G (I (H pl))) M1 M3
-lemma AA:X mh aj 10:=subRefuteFrom_of_rootFree M4
-lemma DS:X 49085340480 aj 10:=U _ (H (I (H pl))) (Z (F (I (H pl))) AA)
-lemma M5:X qy aN 8:=U _ (I (I (H pl))) (Z (F (H (G pl))) x9)
-lemma M6:X uB aN 8:=U _ (G (G (F pl))) (Z (F (H (G pl))) x9)
-lemma RN:T lw aN 14 n8:=N (H (G (F pl))) (E (Z (F (G (F pl))) Aa) (E (Z (F (G (F pl))) DS) (E (Y 3581 wR) (E M5 (E (Z (F (G (F pl))) AA) (E M6 J)))))) (by decide +kernel)
-lemma RO:T lw aJ 14 [63,nr,mR,mi,mq,lF,mt,l5,lQ,lG]:=killP (I (G (F pl))) (Z (H (H (F o7))) u6)
-lemma RP:T lw aE 14 [63,nr,mR,mi,mq,mt,l5,lQ,lV,lG]:=killP (G (H (F pl))) Am
-lemma M7:X lU aT 10:=U _ (H (H (F pl))) (Z (H (F (H pj))) Am)
-lemma RQ:T lw aT 14 [63,nr,mR,mi,mq,lF,l5,lQ,lV,lG]:=killP (F (H (F pl))) M7
-lemma N9:X 66572251070 aj 10:=U _ (I (H (F pl))) (Z (G (F (F pl))) C7)
-lemma NS:T ly ak 10 []:=N (H (F (F pl))) (E xX (E Ao J)) (by decide +kernel)
-lemma Nh:T ly ay 10 [63]:=N (F (F (F pl))) (E DI J) (by decide +kernel)
-lemma Nf:T ly aR 10 rL:=N (I (F (F pl))) (E DL J) (by decide +kernel)
-lemma AB:X om al 9:=U _ (G (I (F pl))) (Z (F (I (G pf))) uL)
-lemma Nc:T ly aT 10 oZ:=N (H (I (F pl))) (E (Z (F (I (F pl))) AB) J) (by decide +kernel)
-lemma Na:T ly aE 10 nI:=N (H (I (F pl))) (E (Z (I (F (F o6))) wL) J) (by decide +kernel)
-lemma M8:T ly aN 10 mX:=N (I (F (F pl))) (E DK J) (by decide +kernel)
-lemma ya:X EC INP_ALL 8:=U _ (I (I (F pl))) (Y 2973 zw)
-lemma M9:T ly aj 10 ns:=N (G (G (I pl))) (E (Y 4093 t7) (E (Y 4093 Cw) (E (Y 4093 uM) (E (Y 4093 ya) (E (Y 4093 zC) (E DJ (E DR (E DQ J)))))))) (by decide +kernel)
-lemma Nb:T ly aj 10 mX:=B lQ (G (I (H pl))) M8 (rootFree_reqMono (H (G (I pl))) M9)
-lemma Nd:T ly aj 10 nI:=B lF (H (H (H pl))) Na (rootFree_reqMono (F (G (I pl))) Nb)
-lemma Ng:T ly aj 10 oZ:=B mt (I (G (I pl))) Nc (rootFree_reqMono (G (H (I pl))) Nd)
-lemma Ni:T ly aj 10 rL:=B l5 (I (F (H pl))) Nf (rootFree_reqMono (H (H (I pl))) Ng)
-lemma NQ:T ly aj 10 [63]:=B lG (G (H (H pl))) Nh (rootFree_reqMono (F (H (I pl))) Ni)
-lemma Nq:T ly aD 10 tr:=N (H (I (F pl))) (E (Z (I (H (I pl))) uL) J) (by decide +kernel)
-lemma No:T ly ar 10 qG:=N (H (I (F pl))) (E (Z (I (I (F pb))) uL) J) (by decide +kernel)
-lemma Nm:T ly aS 10 oD:=N (G (F (I pl))) (E (Z (H (H (I pb))) u2) J) (by decide +kernel)
-lemma Nj:X uE ah 7:=U _ (H (F (I pl))) (Z (F (H (I o5))) yQ)
-lemma yb:X pY ah 7:=U _ (F (F (I pl))) (Z (I (F (I pl))) Nj)
-abbrev tQ:List St:=(Rq lw mT kE aj nE lr 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N8:(Rq lw mT kE aj nE lr 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-abbrev AC:List St:=(tQ.take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NX:(tQ.take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NW:(AC.take 7).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NV:(AC.drop 7).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N7:(tQ.take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820 10 (tQ.take 1) NX (all_first AC (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12) 7 NW NV))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N6:((tQ.drop 1).take 2).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev AD:List St:=((tQ.drop 3).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N0:((tQ.drop 3).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NZ:(AD.take 10).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NY:(AD.drop 10).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N5:((tQ.drop 3).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820 10 ((tQ.drop 3).take 1) N0 (all_first AD (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 12) 10 NZ NY))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N4:((tQ.drop 4).take 7).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N3:((tQ.drop 11).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N2:((tQ.drop 12).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma N1:(tQ.drop 13).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pm:((((((((((checkNodeS ly mM mN lt nf 9058403 10 kA)&&(nU.all (fun r=>[lQ,63,rR,lF,mt,l5].contains r)))&&(ni.all (fun r=>[l5,63,rR,lF,mt].contains r)))&&(oD.all (fun r=>[mt,63,rR,lF].contains r)))&&((((qG.all (fun r=>[lF,63,rR].contains r))&&(checkNodeS ly mM mN lt nf 9058403 10 kB))&&(chkTr (unpackSw 0x4f64d7d24d11d014344f7418c35c52c401b79b49d19c10941071c88458b28a0e13cf6db843561243095809) om pA ac cW))&&(nc.all (fun r=>[lQ,63,rR,mi,lF,mt,l5].contains r))))&&((((mP.all (fun r=>[l5,63,rR,mi,lF,mt].contains r))&&(nj.all (fun r=>[lF,63,rR,mi,mt].contains r)))&&(ac.all (fun a=>a==mt||bo.contains a)))&&(oE.all (fun r=>[mt,63,rR,mi].contains r))))&&((((checkNodeS ly mM mN lt 32 33 10 db)&&(checkNodeS ly mM mN lt nf 9054306 10 kC))&&(checkNodeS ly mM mN lt oY 0x8619249228618a3 10 kD))&&(mK.all (fun r=>[lQ,63,rR,nr,mi,lF,mt,l5,lG].contains r))))&&(((((((mm.all (fun r=>[lF,63,rR,nr,mi,mt,l5,lG].contains r))&&(mC.all (fun r=>[mt,63,rR,nr,mi,l5,lG].contains r)))&&(mV.all (fun r=>[l5,63,rR,nr,mi,lG].contains r)))&&(nB.all (fun r=>[lG,63,rR,nr,mi].contains r)))&&((((o0.all (fun r=>[nr,63,rR,mi].contains r))&&(nH.all (fun r=>[mi,63,rR].contains r)))&&(tr.all (fun r=>[rR,63].contains r)))&&(chkTr (unpackSw 0x4515d775d2cb16301f0e20a1060124) 33806219200 ly INP_ALL fu)))&&((((chkTr (unpackSw ta) ow qc aj fv)&&(fv.all (fun a=>aj.contains a)))&&(chkTr (unpackSw mO) v6 oc aj cZ))&&(chkTr (unpackSw px) p6 v6 aj fw)))&&((((fw.all (fun a=>aj.contains a))&&(chkTr (unpackSw 0x4483073ca38934c40b5cc48754a5094c858b75a2c81428e0) 570566784 qh aj bF))&&(chkTr (unpackSw 0x54b50958a4c75c848c1cc2c70c50411413d134d44d6dd6597598637df8df) 1365 q0 aj aL))&&(chkTr (unpackSw 0x54b50958a4c85cc4870c53d16dd863) 1430 q0 aj aL))))&&(((((((checkNodeS lw mT mU lr 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14 kE)&&(chkTr (unpackSw 0x38d4504e05a351f4a15e25646427056816037446c62072ca) ED tF c0 fx))&&(fx.all (fun a=>aD.contains a)))&&(chkKill ED 10 14 c0))&&((((chkKill mu 10 14 aH)&&(chkTr (unpackSw 0x8dc81d85e79b8997da2d62172581952931d45134971500910d200f10d04e69961d38d311) oO m4 aM bV))&&(chkTr (unpackSw 0x8c68037c2885781844) mu oO aX fy))&&(fy.all (fun a=>aM.contains a))))&&((((chkKill mu 10 14 aX)&&(chkKill mo 12 14 aI))&&(chkTr (unpackSw 0xdc6d011d71118849401a7a060e3021c94d505b7e164f34315e752) lU lU c1 fz))&&(fz.all (fun a=>aV.contains a))))&&((((chkKill lU 10 14 c1)&&(chkKill qF 11 14 bg))&&(bg.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x6816036c670574464251355820724c38d3d281f864) uj qQ ak bi))))&&(((((((chkTr (unpackSw vX) uE pY ak cU)&&(chkTr (unpackSw 0x64860b74c7076ca6897a3005497311) qs tn ak fA))&&(fA.all (fun a=>ak.contains a)))&&(checkNodeS lw mT mU lr qJ 0x299e7924925965965 14 kF))&&((((chkTr (unpackSw 0x34d41938130745f3d34d959d50548b5e355d64b71c68460a7621c72022e00411041617df8a2) ov mu aU bA)&&(chkKill ov 10 14 aU))&&(chkKill oO 10 14 aY))&&(chkKill oO 10 14 aM)))&&((((chkKill mo 12 14 aw)&&(chkTr (unpackSw 0x40839431a4603c24e058c51849e5e454670769e75f6c120c2e32450601230a401f1610e48e2) su mD a6 ca))&&(chkKill su 10 14 a6))&&(chkKill qF 11 14 aW)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Nk:T ly aG 10 ni:=N (G (G (G pm))) (E (Z (F (F (I pb))) wl) (E (Y 3567 ya) (E (Y 3567 wQ) (E (Z (I (F (I pb))) yb) J)))) (by decide +kernel)
-lemma Nl:T ly ae 10 nU:=N (H (I (F pl))) (E uL J) (by decide +kernel)
-lemma Nn:T ly ae 10 ni:=B lQ (G (H (G pc))) Nk (rootFree_reqMono (H (G (G pm))) Nl)
-lemma Np:T ly ae 10 oD:=B l5 (F (H (G pc))) Nm (rootFree_reqMono (F (G (G pm))) Nn)
-lemma Nr:T ly ae 10 qG:=B mt (G (F (H pc))) No (rootFree_reqMono (I (G (G pm))) Np)
-lemma NO:T ly ae 10 tr:=B lF (I (G (G pc))) Nq (rootFree_reqMono (G (H (G pm))) Nr)
-lemma Nz:T ly bo 10 nH:=N (H (I (F pl))) (E (Z (H (H (F pj))) AB) J) (by decide +kernel)
-lemma Nx:T ly aB 10 oE:=N (H (I (F pl))) (E (Z (F (G (F pj))) wL) J) (by decide +kernel)
-lemma Nv:T ly aV 10 nj:=N (G (F (I pl))) (E (Z (I (F (F o7))) u2) J) (by decide +kernel)
-lemma Nt:T ly az 10 mP:=N (H (H (G pm))) (E (Z (H (H (G o4))) Bm) (E (Y 3579 Ay) (E (Y 3579 wQ) (E (Z (G (H (G o4))) yb) J)))) (by decide +kernel)
-lemma Ns:X om ac 9:=U _ (F (H (G pm))) (Z (F (G (H pk))) As)
-lemma Nu:T ly ac 10 nc:=N (H (I (F pl))) (E Ns J) (by decide +kernel)
-lemma Nw:T ly ac 10 mP:=B lQ (H (H (G o8))) Nt (rootFree_reqMono (I (H (G pm))) Nu)
-lemma Ny:T ly ac 10 nj:=B l5 (I (H (G o8))) Nv (rootFree_reqMono (G (F (G pm))) Nw)
-lemma NA:T ly ac 10 oE:=B lF (G (H (G o8))) Nx (rootFree_reqMono (H (F (G pm))) Ny)
-lemma NL:T ly ac 10 nH:=B mt (F (F (G pm))) Nz (rootFree_reqMono (I (F (G pm))) NA)
-lemma NJ:T ly ai 10 o0:=N (G (I (G pm))) (E Ar J) (by decide +kernel)
-lemma NH:T ly aq 10 nB:=N (G (F (I pl))) (E u2 J) (by decide +kernel)
-lemma NF:T ly al 10 mV:=N (H (I (F pl))) (E AB J) (by decide +kernel)
-lemma ND:T ly ag 10 mC:=N (H (I (F pl))) (E wL J) (by decide +kernel)
-lemma NB:T ly ah 10 mm:=N (H (I (G pm))) (E (Y 3583 wt) (E (Y 3583 uM) (E (Y 3583 t7) (E yb J)))) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma NC:T ly INP_ALL 10 mK:=N (F (I (G pm))) (E wQ (E wt (E uM (E zC (E t7 (E xz (E u8 (E Da (E ya (E Ay J)))))))))) (by decide +kernel)
-lemma NE:T ly INP_ALL 10 mm:=B lQ (H (H (G pb))) NB (rootFree_reqMono (I (I (G pm))) NC)
-lemma NG:T ly INP_ALL 10 mC:=B lF (I (G (H pd))) ND (rootFree_reqMono (G (G (H pm))) NE)
-lemma NI:T ly INP_ALL 10 mV:=B mt (G (F (G pb))) NF (rootFree_reqMono (H (G (H pm))) NG)
-lemma NK:T ly INP_ALL 10 nB:=B l5 (F (H (G pb))) NH (rootFree_reqMono (F (G (H pm))) NI)
-lemma NN:T ly INP_ALL 10 o0:=B lG (F (F (F pd))) NJ (rootFree_reqMono (I (G (H pm))) NK)
-lemma NP:T ly INP_ALL 10 nH:=B nr (G (G (F pa))) NL (rootFree_reqMono (G (H (H pm))) NN)
-lemma NR:T ly INP_ALL 10 tr:=B mi (I (G (F pa))) NO (rootFree_reqMono (H (H (H pm))) NP)
-lemma NT:T ly INP_ALL 10 [63]:=B rR (I (F (H pg))) NQ (rootFree_reqMono (F (H (H pm))) NR)
-lemma NU:T ly INP_ALL 10 []:=B 63 (F (G (F pa))) NS NT
-lemma wT:X ly INP_ALL 10:=subRefuteFrom_of_rootFree NU
-lemma DU:X 33806219200 INP_ALL 10:=U _ (I (H (H pm))) (Y 3031 wT)
-lemma Oa:X ow aj 8:=U _ (G (F (H pm))) (Z (H (F (H pm))) Az)
-lemma DT:X v6 aj 8:=U _ (F (F (H pm))) (Z (I (H (H pl))) DP)
-lemma Ob:X p6 aj 8:=U _ (I (F (H pm))) (Z (G (I (H pm))) DT)
-lemma Oc:X 570566784 aj 4:=U _ (H (I (H pm))) (Z (F (F (I o2))) yJ)
-lemma Od:X 1365 aj 4:=U _ (F (I (H pm))) (Z (G (F (G o3))) t5)
-lemma Oe:X 1430 aj 4:=U _ (I (I (H pm))) (Z (G (F (G o3))) t5)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma RR:T lw aj 14 nE:=N (G (G (F pm))) (E xi (E Aa (E N9 (E (Y 4093 wT) (E (Y 4093 DU) (E DS (E (Y 4093 wR) (E uV (E (Y 4093 zf) (E (Y 4093 B5) (E (Y 4093 wN) (E (Y 4093 wM) (E Az (E (Y 4093 xB) (E Oa (E Ob (E DT (E AA (E (Y 4093 At) (E (Y 4093 zT) (E (Y 4093 wF) (E (Y 4093 x8) (E Oc (E xj (E Od (E Oe (E (Y 4093 xc) (E (Y 4093 yA) (E (Y 4093 xY) J))))))))))))))))))))))))))))) (expandR lw mT mU lr 0x20820820820820820820820820820820820820820820 11 (Rq lw mT kE aj nE lr 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14) N8 (all_first tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 1 N7 (all_next tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 1 2 N6 (all_next tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 3 1 N5 (all_next tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 4 7 N4 (all_next tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 11 1 N3 (all_next tQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820 13) 12 1 N2 N1)))))))
-lemma Of:X ED c0 10:=U _ (H (G (F pm))) (Z (F (G (F pm))) Cg)
-lemma RS:T lw c0 14 [rR,nr,mR,mi,mq,lF,mt,lQ,lV,lG]:=killP (I (G (F pm))) Of
-lemma RT:T lw aH 14 [rR,nr,mR,mi,mq,lF,mt,l5,lQ,lV]:=killP (G (H (F pm))) w3
-lemma DV:X oO aM 10:=U _ (H (H (F pm))) (Z (F (I (F pe))) z3)
-lemma Og:X mu aX 10:=U _ (F (H (F pm))) (Z (I (H (F pm))) DV)
-lemma RU:T lw aX 14 [rR,nr,mR,mi,mq,lF,mt,l5,lV,lG]:=killP (G (F (F pm))) Og
-lemma RV:T lw aI 14 [rR,nr,mR,mi,mq,lF,mt,l5,lQ,lG]:=killP (H (F (F pm))) (Z (F (G (I o6))) u6)
-lemma Oh:X lU c1 10:=U _ (F (F (F pm))) (Z (I (F (F pm))) Dz)
-lemma RW:T lw c1 14 [rR,nr,mR,mi,mq,mt,l5,lQ,lV,lG]:=killP (G (I (F pm))) Oh
-lemma RX:T lw bg 14 [rR,nr,mR,mi,mq,lF,l5,lQ,lV,lG]:=killP (H (I (F pm))) (Z (F (I (F pm))) wO)
-lemma Oi:X uj ak 8:=U _ (I (I (F pm))) (Z (H (G (H o8))) xl)
-lemma Oj:X uE ak 8:=U _ (G (G (I pm))) (Z (H (H (I pj))) Ao)
-lemma Ok:X qs ak 9:=U _ (H (G (I pm))) (Z (F (G (I pm))) zW)
-lemma RY:T lw ak 14 nC:=N (I (G (I pm))) (E xX (E Oi (E Oj (E zp (E xp (E xG (E Ok (E zW (E w2 (E AZ (E B2 J))))))))))) (by decide +kernel)
-lemma Ol:X ov aU 10:=U _ (G (H (I pm))) (Z (I (F (I o4))) w3)
-lemma RZ:T lw aU 14 [63,rR,nr,mR,mi,lF,mt,lQ,lV,lG]:=killP (H (H (I pm))) Ol
-lemma R0:T lw aY 14 [63,rR,nr,mR,mi,lF,mt,l5,lQ,lV]:=killP (F (H (I pm))) Cq
-lemma R1:T lw aM 14 [63,rR,nr,mR,mi,lF,mt,l5,lV,lG]:=killP (I (H (I pm))) DV
-lemma R2:T lw aw 14 [63,rR,nr,mR,mi,lF,mt,l5,lQ,lG]:=killP (G (F (I pm))) (Z (F (G (G o6))) u6)
-lemma Om:X su a6 10:=U _ (H (F (I pm))) (Z (G (F (I o3))) yq)
-lemma R3:T lw a6 14 [63,rR,nr,mR,mi,mt,l5,lQ,lV,lG]:=killP (F (F (I pm))) Om
-lemma R4:T lw aW 14 [63,rR,nr,mR,mi,lF,l5,lQ,lV,lG]:=killP (I (F (I pm))) (Z (H (G (H o9))) wO)
-abbrev AF:List St:=(Rq lS oR k5 INP_ALL my lJ pG 0x259658e28a2861 11).flatMap (kidsL lS lJ pG 10)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma O4:(Rq lS oR k5 INP_ALL my lJ pG 0x259658e28a2861 11).all (fun s=>!isGoalW oR s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma O3:(AF.take 24).all (Fn lS oR ox lJ pG 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma O2:(AF.drop 24).all (Fn lS oR ox lJ pG 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma pn:((((((((((chkTr (unpackSw 0x4c858b5094875cc54a0601230a101f1640e2) q6 qm ao cm)&&(chkTr (unpackSw 0x64d60e7527116d068f1c77df0414d3) tP q6 ao fB))&&(fB.all (fun a=>ao.contains a)))&&(checkNodeS v7 1785882 14721060 0xffffffffffffff nl 596789408 9 kG))&&((((chkTr (unpackSw 0x4c858b5094875cc54a64870b68960774c6ca) 257982 v7 ac c2)&&(c2.all (fun a=>ac.contains a)))&&(chkTr (unpackSw 0x38d4123d25014835865455c44c220728c24c1040c681f8a486469971e6de) 162279 sZ ac fC))&&(fC.all (fun a=>ac.contains a))))&&((((chkTr (unpackSw 0x5264d7d14d01cf7418c55c42c379d49c19b5a22a1255) tX pP ac bq)&&(chkTr (unpackSw 0x38d5014835855445c64c22031812852442c61c208181f699) 28679 s3 ac bI))&&(chkTr (unpackSw 0x38d4c858b5074895cc54a64870b68960774c6ca20708181f) 79040 sU ac a1))&&(checkNodeS 228855 217555 11300 0x3ffffffffffff mn 2513169422432 9 kH)))&&((((checkNodeS tS 217563 44580 0x1fffffffffffffffffff pp pp 10 kI)&&(chkTr (unpackSw 0x35940738145f3d34da5885024995e055a65e70c68661f7646e01cc2052e32630461610e18e2) 22906492245 tS ag fD))&&(fD.all (fun a=>ac.contains a)))&&(checkNodeS lS oR ox lJ 32 32 11 kJ)))&&(((((((checkNodeS mQ rQ rn lW 32 34 10 kK)&&(chkTr (unpackSw 0x2081cb2870a00630e216411f02180e7d18508d288d78f3943573d645841331569a65d719) AW sQ aA bM))&&(checkNodeS mQ rQ rn lW 32 34 10 fE))&&(checkNodeS mQ rQ rn lW 32 33 10 cP))&&((((chkTr (unpackSw 0x21a1c22602d428218e0990410df15310e00d81c7df8d689f79039b3593dc45541a31b51d4d955c5d759b49a69e719) pt qT aw bk)&&(chkTr (unpackSw 0x1cb2870a10630e216411f0207df89f3953573d64584133144d359365d719) AW sQ aI bM))&&(checkNodeS mQ rQ rn lW nf 8792162 10 kL))&&(nv.all (fun r=>[mq,nr,mR,mi].contains r))))&&((((oU.all (fun r=>[mR,nr,mi].contains r))&&(checkNodeS lS oR ox lJ pp 2081 11 kM))&&(chkTr (unpackSw 0x34340939b31b4553e14c558b51d4895cb5636427086826037456e01c628c2051862640411060df7df8a481f) 22906406229 v7 aq c2))&&(chkTr (unpackSw 0x38930941b3e145534350a4a159c5625e24c420729925f2e11c109901b11d0e315c05d89e8647dc71a) 357913941 228855 aq fF)))&&((((fF.all (fun a=>ac.contains a))&&(checkNodeS lS oR ox lJ pp uD 11 kN))&&(checkNodeS lS oR ox lJ pp 2146 11 kO))&&(chkTr (unpackSw 0x56251f5a44e05e34a120728c0e20a112306016401f38d4126e269f724660763621) 24702186967 mE ao bX))))&&(((((((checkNodeS lS oR ox lJ 32 32 11 kP)&&(checkNodeS lS oR ox lJ 32 34 11 eU))&&(checkNodeS ts 370758099 21242884 m8 32 32 10 fG))&&(checkNodeS lS oR ox lJ 32 32 11 kQ))&&((((checkNodeS lS oR ox lJ 32 34 11 kR)&&(chkTr (unpackSw 0x2cb5d78e314545175d) 25088062912 vT ad fH))&&(fH.all (fun a=>ad.contains a)))&&(checkNodeS lS oR ox lJ 32 32 11 kS)))&&((((checkNodeS lS oR ox lJ 32 34 11 c5)&&(checkNodeS uk 604131649 16779300 qS 32 32 7 kT))&&(checkNodeS m9 sL tb m8 pp uD 9 kU))&&(checkNodeS m9 sL tb m8 32 31 9 fG)))&&((((checkNodeS m9 sL tb m8 32 32 9 kV)&&(checkNodeS m9 sL tb m8 32 31 9 kW))&&(checkNodeS m9 sL tb m8 32 33 9 kX))&&(chkTr (unpackSw 0x38d5136427056816037466c420781f) ub pF INP_ALL a3))))&&(((((((chkTr (unpackSw 0x6d054a64d0414c73591d37df7525cc68f50971158b) uk Ei INP_ALL kY)&&(checkNodeS m9 sL tb m8 oF 0x8a28a38e38e3 9 kZ))&&(oj.all (fun r=>[lG,rR,nr,mi,lV].contains r)))&&(nV.all (fun r=>[nr,rR,mi,lV].contains r)))&&((((oP.all (fun r=>[lV,rR,mi].contains r))&&(chkTr (unpackSw 0x88a10740858c70981c09939a51e0df3e0564302486454) ts m9 INP_ALL dc))&&(chkTr (unpackSw 0x38d4e05a351f4a15e45626427056816037466c4207) 25082033623 ts INP_ALL k0))&&(chkTr (unpackSw mO) v8 oX INP_ALL de)))&&((((chkTr (unpackSw 0x5d74518e314575d2cb) rl v8 INP_ALL k3)&&(chkTr (unpackSw 0x30f7951894a160301b8977057d46428566c48d8746) 24702185495 rl INP_ALL k4))&&(checkNodeS lS oR ox lJ pG 0x259658e28a2861 11 k5))&&(my.all (fun r=>[nr,63,rR,mR,mi,mq,lF,mt,l5,lV].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma DW:X q6 ao 9:=U _ (G (G (G pn))) (Z (G (H (G o5))) Bu)
-lemma Pr:X tP ao 9:=U _ (H (G (G pn))) (Z (F (G (G pn))) DW)
-lemma DX:X v7 ac 9:=O (I (G (G pn))) (E zo (E w5 (E A6 (E y7 (E (Y 4091 yI) J))))) (by decide +kernel)
-lemma Os:X 257982 ac 9:=U _ (G (H (G pn))) (Z (H (H (G pn))) DX)
-lemma On:X 162279 ac 7:=U _ (F (H (G pn))) (Z (I (H (G pn))) BE)
-lemma Oo:X tX ac 4:=U _ (G (F (G pn))) (Z (H (H (H o3))) yj)
-lemma Op:X 28679 ac 4:=U _ (H (F (G pn))) (Z (H (I (H o6))) xe)
-lemma Oq:X 79040 ac 4:=U _ (F (F (G pn))) (Z (F (G (G o3))) uF)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma AE:X 228855 ac 9:=O (I (F (G pn))) (E DH (E On (E CK (E Oo (E Op (E Bn (E Oq J))))))) (by decide +kernel)
-lemma Ot:X tS ac 10:=O (G (I (G pn))) (E Os (E AE J)) (by decide +kernel)
-lemma Ou:X 22906492245 ag 10:=U _ (H (I (G pn))) (Z (F (I (G pn))) Ot)
-lemma Po:T lS ag 11 []:=N (I (I (G pn))) (E Ou J) (by decide +kernel)
-lemma OG:T mQ aK 10 []:=N (G (G (H pn))) (E Cb J) (by decide +kernel)
-lemma Ov:X AW aA 7:=U _ (H (G (H pn))) (Z (I (G (G o7))) y0)
-lemma OE:T mQ aA 10 qL:=N (F (G (H pn))) (E Ov J) (by decide +kernel)
-lemma OC:T mQ ap 10 nS:=N (I (G (H pn))) (E uH J) (by decide +kernel)
-lemma Ow:X pt aw 8:=U _ (G (H (H pn))) (Z (F (H (G pl))) x9)
-lemma OA:T mQ aw 10 oU:=N (I (G (H pn))) (E Ow J) (by decide +kernel)
-lemma Ox:X AW aI 7:=U _ (H (H (H pn))) (Z (I (G (G o7))) y0)
-lemma Oy:T mQ aI 10 nv:=N (F (G (H pn))) (E Ox J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Oz:T mQ af 10 rO:=N (F (H (H pn))) (E (Y 3071 uK) (E zJ (E xP (E wC J)))) (by decide +kernel)
-lemma OB:T mQ af 10 nv:=B 63 (F (I (H pb))) Oy Oz
-lemma OD:T mQ af 10 oU:=B mq (I (I (H pb))) OA (rootFree_reqMono (I (H (H pn))) OB)
-lemma OF:T mQ af 10 nS:=B mR (G (F (G pg))) OC (rootFree_reqMono (G (F (H pn))) OD)
-lemma OH:T mQ af 10 qL:=B nr (H (G (F pb))) OE OF
-lemma OI:T mQ af 10 []:=B mi (F (F (H pb))) OG OH
-lemma OJ:X mQ af 10:=subRefuteFrom_of_rootFree OI
-lemma Pm:T lS af 11 ml:=N (H (F (H pn))) (E Ce (E OJ J)) (by decide +kernel)
-lemma DY:X 22906406229 aq 9:=U _ (F (F (H pn))) (Z (H (H (G pn))) DX)
-lemma OK:X 357913941 aq 9:=U _ (I (F (H pn))) (Z (G (I (H pn))) AE)
-lemma Pk:T lS aq 11 l9:=N (H (I (H pn))) (E DY (E OK J)) (by decide +kernel)
-lemma Ph:T lS al 11 me:=N (F (I (H pn))) (E xm (E y2 J)) (by decide +kernel)
-lemma OL:X 24702186967 ao 10:=U _ (I (I (H pn))) (Z (F (I (H pf))) xR)
-lemma Pf:T lS ao 11 m2:=N (G (G (F pn))) (E OL J) (by decide +kernel)
-lemma Pd:T lS ak 11 nz:=N (H (G (F pn))) (E xp J) (by decide +kernel)
-lemma OM:X ts aj 10:=O (F (G (F pn))) (E xi J) (by decide +kernel)
-lemma Pb:T lS aj 11 nm:=N (I (G (F pn))) (E OM J) (by decide +kernel)
-lemma O9:T lS ae 11 mw:=N (G (H (F pn))) (E xq J) (by decide +kernel)
-lemma ON:X 25088062912 ad 10:=U _ (H (H (F pn))) (Z (F (H (F pn))) Ad)
-lemma O7:T lS ad 11 mf:=N (I (H (F pn))) (E ON J) (by decide +kernel)
-lemma O5:T lS ac 11 l7:=N (G (F (F pn))) (E B6 J) (by decide +kernel)
-lemma OO:X uk ae 7:=O (H (F (F pn))) (E uT J) (by decide +kernel)
-lemma OY:T m9 ae 9 []:=N (F (F (F pn))) (E OO (E xu J)) (by decide +kernel)
-lemma OW:T m9 aj 9 qL:=N (I (F (F pn))) (E xi J) (by decide +kernel)
-lemma OU:T m9 af 9 ot:=N (G (I (F pn))) (E DF J) (by decide +kernel)
-lemma OS:T m9 ac 9 oP:=N (H (I (F pn))) (E AE J) (by decide +kernel)
-lemma OQ:T m9 ai 9 nV:=N (F (I (F pn))) (E Aw J) (by decide +kernel)
-lemma DZ:X ub INP_ALL 5:=U _ (I (I (F pn))) (Y 1238 wx)
-lemma OP:X uk INP_ALL 6:=U _ (G (G (I pn))) (Y 2461 xy)
-lemma OR:T m9 INP_ALL 9 oj:=N (H (G (I pn))) (E u8 (E wx (E Ab (E yG (E DZ (E OP (E BW (E zU J)))))))) (by decide +kernel)
-lemma OT:T m9 INP_ALL 9 nV:=B lG (F (F (F pd))) OQ (rootFree_reqMono (F (G (I pn))) OR)
-lemma OV:T m9 INP_ALL 9 oP:=B nr (G (G (F pa))) OS (rootFree_reqMono (I (G (I pn))) OT)
-lemma OX:T m9 INP_ALL 9 ot:=B lV (I (H (G pb))) OU (rootFree_reqMono (G (H (I pn))) OV)
-lemma OZ:T m9 INP_ALL 9 qL:=B rR (I (F (H pg))) OW OX
-lemma O0:T m9 INP_ALL 9 []:=B mi (I (G (F pa))) OY OZ
-lemma O1:X m9 INP_ALL 9:=subRefuteFrom_of_rootFree O0
-lemma D0:X ts INP_ALL 9:=U _ (H (H (I pn))) (Y 3543 O1)
-lemma D3:X 25082033623 INP_ALL 9:=U _ (F (H (I pn))) (Y 1503 D0)
-lemma D1:X v8 INP_ALL 8:=U _ (I (H (I pn))) (Y 2525 Dy)
-lemma D2:X rl INP_ALL 8:=U _ (G (F (I pn))) (Y 2556 D1)
-lemma yc:X 24702185495 INP_ALL 8:=U _ (H (F (I pn))) (Y 1532 D2)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma O6:T lS INP_ALL 11 my:=N (F (F (I pn))) (E D0 (E D3 (E D2 (E yc (E CG (E uK (E wn (E u8 (E zE J))))))))) (expandR lS oR ox lJ pG 8 (Rq lS oR k5 INP_ALL my lJ pG 0x259658e28a2861 11) O4 (all_first AF (Fn lS oR ox lJ pG 10) 24 O3 O2))
-lemma O8:T lS INP_ALL 11 l7:=B nr (G (G (F pa))) O5 (rootFree_reqMono (I (F (I pn))) O6)
-abbrev uQ:List St:=(Rq lw mT le ai nX lr 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PU:(Rq lw mT le ai nX lr 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PT:(uQ.take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev uR:List St:=((uQ.drop 3).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PP:((uQ.drop 3).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PO:(uR.take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PN:((uR.drop 1).take 7).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
-abbrev AG:List St:=((uR.drop 8).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820 11)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PK:((uR.drop 8).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PJ:(AG.take 10).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PI:(AG.drop 10).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 11)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PM:((uR.drop 8).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820 9 ((uR.drop 8).take 1) PK (all_first AG (Fn lw mT mU lr 0x20820820820820820820820820820820820820 11) 10 PJ PI))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PL:(uR.drop 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PS:((uQ.drop 3).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820 10 ((uQ.drop 3).take 1) PP (all_first uR (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12) 1 PO (all_next uR (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12) 1 7 PN (all_next uR (Fn lw mT mU lr 0x20820820820820820820820820820820820820 12) 8 1 PM PL))))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PR:((uQ.drop 4).take 5).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma PQ:(uQ.drop 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev AH:List St:=(Rq lw mT lg ah nQ lr qJ 0x269e79e78a38e4924 14).flatMap (kidsL lw lr qJ 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma P6:(Rq lw mT lg ah nQ lr qJ 0x269e79e78a38e4924 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma P5:(AH.take 11).all (Fn lw mT mU lr qJ 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma P4:(AH.drop 11).all (Fn lw mT mU lr qJ 13)=true:=by decide +kernel
-abbrev AI:List St:=(Rq lT oy lj ag mj lu ul 0x8a49268628a28a28a2924 11).flatMap (kidsL lT lu ul 10)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qc:(Rq lT oy lj ag mj lu ul 0x8a49268628a28a28a2924 11).all (fun s=>!isGoalW oy s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qb:(AI.take 45).all (Fn lT oy oz lu ul 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qa:(AI.drop 45).all (Fn lT oy oz lu ul 10)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma po:((((((((((l7.all (fun r=>[mR,63,rR,mi,mq,lF,mt,l5,lV].contains r))&&(mf.all (fun r=>[mi,63,rR,mq,lF,mt,l5,lV].contains r)))&&(mw.all (fun r=>[rR,63,mq,lF,mt,l5,lV].contains r)))&&(m2.all (fun r=>[mt,lF,l5,lV].contains r)))&&((((chkTr (unpackSw vv) sl rU ao a7)&&(chkTr (unpackSw 0x5614e049f5225e45a30db05a01909c15e11d2493cf) 30541873152 ps ao aP))&&(checkNodeS lw mT mU lr qJ 0x279e78a3924924925 14 k6))&&(chkTr (unpackSw 0x59b71540f1038a12895de4da55c499) 16110120960 rZ aq bf)))&&((((chkTr (unpackSw 0x38965d04534b1d17e34d73073ca44c) uj pY aq cu)&&(chkTr (unpackSw 0x40839a3024543e058c51e4865647096036e11852630601230a10041640e27a2) pB mr aq bn))&&(chkTr (unpackSw 0x30f7951894a160301b41089628a5a270411c3507e21ca4d665c0448566c48d8746) qr pv aq cs))&&(checkNodeS lw mT mU lr oF 0x9a7924925965 14 k7)))&&((((chkTr (unpackSw l3) 937390135 mE ai bX)&&(checkNodeS mZ sv sw lB 32 33 10 k8))&&(checkNodeS mZ sv sw lB qH 141539 10 k9))&&(checkNodeS mZ sv sw lB 32 34 10 la)))&&(((((((checkNodeS mZ sv sw lB 32 33 10 d2)&&(chkTr (unpackSw 0x31893154a160f79b0431c93614db6557cf39b51b6a10c524b3d75636d185d42359d4585e4764) 22554084672 2929344 INP_ALL lc))&&(checkNodeS mZ sv sw lB mn 2581905942691 10 ld))&&(pO.all (fun r=>[mR,rR,nr,mq].contains r)))&&((((pJ.all (fun r=>[nr,rR,mq].contains r))&&(qY.all (fun r=>[mq,rR].contains r)))&&(chkTr (unpackSw 0x4127c28037818868448c528c59871e) 12516335 mZ ai c8))&&(c8.all (fun a=>af.contains a))))&&((((chkTr (unpackSw 0x85255824c3e46de0c678d80e5142083a069a0828a459828c41271e1068d2) 45108338688 on ai cd)&&(chkTr (unpackSw 0x71e10641228c8a4598) 47982840576 q5 INP_ALL dF))&&(chkTr (unpackSw 0x5e3466527e44d81cc15c4447508e25d62ca00431061c7a249618a11c4047108a259628a0d03dc09b39b) 704643114 tX ai bN))&&(checkNodeS lw mT mU lr 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14 le)))&&((((checkNodeS rM 639258635 161783844 lB 32 32 10 e6)&&(checkNodeS rM 639258635 161783844 lB mn 2305936468131 10 lf))&&(ah.all (fun a=>a==mR||au.contains a)))&&(chkTr (unpackSw mO) 51266908160 rM ah de))))&&(((((((de.all (fun a=>ah.contains a))&&(chkTr (unpackSw 0x1605c09012214a1981de2122a431535b4214d959f720) uw uw ah cf))&&(checkNodeS lw mT mU lr qJ 0x269e79e78a38e4924 14 lg))&&(chkKill mo 12 14 af))&&((((checkNodeS lT oy oz lu pp uD 11 fI)&&(chkTr (unpackSw rE) v9 tH ag bD))&&(chkTr (unpackSw 0x8495552613c36cf0db78730160139b68388b4057057c83426428cc446746) 31138514781 v9 ag fJ))&&(fJ.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x4f3501d14d064d7d210940a58a70788c1614625e275f01b31c49c0d53d6395) lP EC INP_ALL lh)&&(chkTr (unpackSw 0x71e59828c0a101f0e2124163060412) ow qc ag fK))&&(fK.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x25c1da10129970759340d89f21b2de) 6125015 qR ag bT)))&&((((chkTr (unpackSw rJ) p6 ow ag fL)&&(fL.all (fun a=>ag.contains a)))&&(checkNodeS tN 11811754203 17186465280 lt qH 149538 9 li))&&(checkNodeS lT oy oz lu ul 0x8a49268628a28a28a2924 11 lj))))&&(((((((checkNodeS lT oy oz lu pp 2210 11 lk)&&(checkNodeS lT oy oz lu 32 33 11 cE))&&(checkNodeS lT oy oz lu 32 34 11 eb))&&(checkNodeS lT oy oz lu 32 33 11 ll))&&((((checkNodeS lT oy oz lu 32 33 11 cL)&&(checkNodeS lT oy oz lu 32 34 11 lm))&&(checkNodeS lT oy oz lu sj 0x8a28a59659658a28e3 11 ln))&&(lY.all (fun r=>[l5,63,rR,nr,mR,mq,lF,mt,lQ,lV].contains r))))&&((((ma.all (fun r=>[nr,63,rR,mR,mq,lF,mt,lQ,lV].contains r))&&(mg.all (fun r=>[mR,63,rR,mq,lF,mt,lQ,lV].contains r)))&&(mx.all (fun r=>[rR,63,mq,lF,mt,lQ,lV].contains r)))&&(m3.all (fun r=>[mt,lF,lQ,lV].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
-lemma Pa:T lS INP_ALL 11 mf:=B mR (H (H (F pa))) O7 (rootFree_reqMono (G (G (G po))) O8)
-lemma Pc:T lS INP_ALL 11 mw:=B mi (I (G (F pa))) O9 (rootFree_reqMono (H (G (G po))) Pa)
-lemma Pe:T lS INP_ALL 11 nm:=B rR (I (F (H pg))) Pb (rootFree_reqMono (F (G (G po))) Pc)
-lemma Pg:T lS INP_ALL 11 nz:=B 63 (F (G (F pa))) Pd Pe
-lemma Pj:T lS INP_ALL 11 m2:=B mq (H (G (G pb))) Pf Pg
-lemma Pl:T lS INP_ALL 11 me:=B mt (G (F (G pb))) Ph (rootFree_reqMono (I (G (G po))) Pj)
-lemma Pn:T lS INP_ALL 11 l9:=B l5 (F (H (G pb))) Pk (rootFree_reqMono (I (F (G pj))) Pl)
-lemma Pp:T lS INP_ALL 11 ml:=B lV (I (H (G pb))) Pm (rootFree_reqMono (G (G (F ph))) Pn)
-lemma Pq:T lS INP_ALL 11 []:=B lF (I (G (H pd))) Po Pp
-lemma D4:X lS INP_ALL 11:=subRefuteFrom_of_rootFree Pq
-lemma Ps:X sl ao 6:=U _ (G (H (G po))) (Z (G (G (H o4))) wZ)
-lemma Pt:X 30541873152 ao 6:=U _ (H (H (G po))) (Z (H (H (H o5))) uG)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma R5:T lw ao 14 nW:=N (F (H (G po))) (E An (E Pr (E DW (E yP (E C8 (E xt (E (Y 4063 xC) (E (Y 4063 D4) (E Ps (E Pt (E wZ J))))))))))) (by decide +kernel)
-lemma D5:X 16110120960 aq 8:=U _ (I (H (G po))) (Z (H (H (H o6))) yV)
-lemma Pu:X uj aq 8:=U _ (G (F (G po))) (Z (I (H (H o6))) u2)
-lemma Pv:X pB aq 9:=U _ (H (F (G po))) (Z (H (F (G pc))) zL)
-lemma Pw:X qr aq 6:=U _ (F (F (G po))) (Z (I (H (G o6))) yR)
-lemma R6:T lw aq 14 nP:=N (I (F (G po))) (E D5 (E Pu (E u2 (E DY (E Pv (E w8 (E Pw (E (Y 3839 u4) J)))))))) (by decide +kernel)
-lemma PV:X 937390135 ai 10:=U _ (G (I (G po))) (Z (F (I (H pf))) xR)
-lemma PE:T mZ aJ 10 []:=N (H (I (G po))) (E BM J) (by decide +kernel)
-lemma PC:T mZ aw 10 uA:=N (F (I (G po))) (E (Z (H (G (G o6))) yO) (E (Z (F (G (G o6))) uU) (E (Z (F (G (G o6))) xP) J))) (by decide +kernel)
-lemma PA:T mZ aA 10 qY:=N (I (I (G po))) (E By J) (by decide +kernel)
-lemma Py:T mZ ap 10 pJ:=N (G (G (H po))) (E yL J) (by decide +kernel)
-lemma Px:X 22554084672 INP_ALL 4:=U _ (H (G (H po))) (Y 718 zO)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Pz:T mZ af 10 pO:=N (F (G (H po))) (E A9 (E (Y 3071 zg) (E xP (E yT (E yU (E (Y 3071 wn) (E (Y 3071 Px) J))))))) (by decide +kernel)
-lemma PB:T mZ af 10 pJ:=B mR (G (F (G pg))) Py (rootFree_reqMono (I (G (H po))) Pz)
-lemma PD:T mZ af 10 qY:=B nr (H (G (F pb))) PA (rootFree_reqMono (G (H (H po))) PB)
-lemma PF:T mZ af 10 uA:=B mq (I (I (H pb))) PC (rootFree_reqMono (H (H (H po))) PD)
-lemma PG:T mZ af 10 []:=B rR (G (I (H pb))) PE PF
-lemma PH:X mZ af 10:=subRefuteFrom_of_rootFree PG
-lemma PW:X 12516335 ai 10:=U _ (F (H (H po))) (Z (I (H (H po))) PH)
-lemma PX:X 45108338688 ai 6:=U _ (G (F (H po))) (Z (H (H (H o4))) wi)
-lemma PY:X 47982840576 INP_ALL 5:=U _ (H (F (H po))) (Y 1842 xc)
-lemma PZ:X 704643114 ai 4:=U _ (F (F (H po))) (Z (G (I (G o7))) xg)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma R7:T lw ai 14 nX:=N (I (F (H po))) (E (Y 2047 xV) (E PV (E PW (E xo (E (Y 2047 wH) (E (Y 2047 xI) (E (Y 2047 zR) (E Aq (E Ar (E z9 (E Aw (E (Y 2047 C1) (E (Y 2047 zT) (E (Y 2047 CE) (E (Y 2047 BX) (E z8 (E DO (E PX (E (Y 2047 PY) (E (Y 2047 un) (E (Y 2047 uX) (E (Y 2047 zj) (E yx (E PZ (E Bf J))))))))))))))))))))))))) (expandR lw mT mU lr 0x20820820820820820820820820820820820820 11 (Rq lw mT le ai nX lr 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14) PU (all_first uQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13) 3 PT (all_next uQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13) 3 1 PS (all_next uQ (Fn lw mT mU lr 0x20820820820820820820820820820820820820 13) 4 5 PR PQ))))
-lemma P0:T rM au 10 []:=N (G (I (H po))) (E xO J) (by decide +kernel)
-lemma P1:T rM ah 10 nN:=N (H (I (H po))) (E u7 (E yb (E (Y 3583 wo) (E (Y 3583 ut) (E (Y 3583 zq) (E (Y 3583 zV) (E Dn J))))))) (by decide +kernel)
-lemma P2:T rM ah 10 []:=B mR (F (I (H po))) P0 P1
-lemma P3:X rM ah 10:=subRefuteFrom_of_rootFree P2
-lemma P7:X 51266908160 ah 10:=U _ (I (I (H po))) (Z (G (G (F po))) P3)
-lemma P8:X uw ah 6:=U _ (H (G (F po))) (Z (I (I (H o4))) Ba)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma R8:T lw ah 14 nQ:=N (F (G (F po))) (E CY (E zm (E zn (E P7 (E (Y 3583 wT) (E (Y 3583 wR) (E CU (E A8 (E P8 (E u7 (E (Y 3583 u4) J))))))))))) (expandR lw mT mU lr qJ 11 (Rq lw mT lg ah nQ lr qJ 0x269e79e78a38e4924 14) P6 (all_first AH (Fn lw mT mU lr qJ 13) 11 P5 P4))
-lemma R9:T lw af 14 [63,rR,nr,mR,mi,mq,lF,mt,l5,lQ,lG]:=killP (I (G (F po))) u6
-lemma Qz:T lT ah 11 []:=N (G (H (F po))) (E zm (E zn J)) (by decide +kernel)
-lemma D6:X v9 ag 6:=U _ (H (H (F po))) (Z (G (G (H pd))) xK)
-lemma Qd:X 31138514781 ag 6:=U _ (F (H (F po))) (Z (I (H (F po))) D6)
-lemma Qe:X lP INP_ALL 8:=U _ (G (F (F po))) (Y 2967 ya)
-lemma D7:X ow ag 8:=U _ (H (F (F po))) (Z (F (F (F po))) Dl)
-lemma Qf:X 6125015 ag 8:=U _ (I (F (F po))) (Z (I (H (H pb))) wC)
-lemma P9:X p6 ag 8:=U _ (G (I (F po))) (Z (H (I (F po))) D7)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qg:X tN ag 9:=O (F (I (F po))) (E xK (E P9 (E wI J))) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qx:T lT ag 11 mj:=N (I (I (F po))) (E Qd (E D6 (E (Y 4031 xT) (E (Y 4031 Qe) (E D7 (E (Y 4031 zB) (E (Y 4031 xB) (E CI (E Qf (E Qg (E wI (E (Y 4031 zS) (E (Y 4031 xJ) (E (Y 4031 wz) J)))))))))))))) (expandR lT oy oz lu ul 8 (Rq lT oy lj ag mj lu ul 0x8a49268628a28a28a2924 11) Qc (all_first AI (Fn lT oy oz lu ul 10) 45 Qb Qa))
-lemma Qv:T lT af 11 oG:=N (G (H (F po))) (E zG (E xn J)) (by decide +kernel)
-lemma Qt:T lT al 11 n6:=N (G (G (I po))) (E BR (E xm J)) (by decide +kernel)
-lemma Qr:T lT ao 11 m3:=N (H (G (I po))) (E xt J) (by decide +kernel)
-lemma Qp:T lT ak 11 nA:=N (F (G (I po))) (E zp J) (by decide +kernel)
-lemma Qn:T lT aj 11 nn:=N (I (G (I po))) (E C9 J) (by decide +kernel)
-lemma Ql:T lT ad 11 mx:=N (H (G (I po))) (E uJ J) (by decide +kernel)
-lemma Qj:T lT ac 11 mg:=N (G (H (I po))) (E wu J) (by decide +kernel)
-lemma Qh:T lT aq 11 ma:=N (H (H (I po))) (E D5 J) (by decide +kernel)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Qi:T lT INP_ALL 11 lY:=N (F (H (I po))) (E zg (E u5 (E xT (E yc (E wn (E DZ (E z4 (E Dx (E yE (E zB (E wz (E xB J)))))))))))) (by decide +kernel)
-lemma Qk:T lT INP_ALL 11 ma:=B l5 (F (H (G pb))) Qh (rootFree_reqMono (I (H (I po))) Qi)
-lemma Qm:T lT INP_ALL 11 mg:=B nr (G (G (F pa))) Qj (rootFree_reqMono (G (F (I po))) Qk)
-lemma Qo:T lT INP_ALL 11 mx:=B mR (H (H (F pa))) Ql (rootFree_reqMono (H (F (I po))) Qm)
-lemma Qq:T lT INP_ALL 11 nn:=B rR (I (F (H pg))) Qn (rootFree_reqMono (F (F (I po))) Qo)
-lemma Qs:T lT INP_ALL 11 nA:=B 63 (F (G (F pa))) Qp Qq
-lemma Qu:T lT INP_ALL 11 m3:=B mq (H (G (G pb))) Qr Qs
-lemma Qw:T lT INP_ALL 11 n6:=B mt (G (F (G pb))) Qt (rootFree_reqMono (I (F (I po))) Qu)
-abbrev AJ:List St:=(Rq lw mT lp ag nR lr ul 0x9e79e79e5964924924922 14).flatMap (kidsL lw lr ul 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QE:(Rq lw mT lp ag nR lr ul 0x9e79e79e5964924924922 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QD:(AJ.take 8).all (Fn lw mT mU lr ul 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QC:(AJ.drop 8).all (Fn lw mT mU lr ul 13)=true:=by decide +kernel
-abbrev qZ:List St:=(Rq lw mT lq INP_ALL nx lr 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 13)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rm:(Rq lw mT lq INP_ALL nx lr 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-abbrev AK:List St:=(qZ.take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QK:(qZ.take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QJ:(AK.take 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QI:(AK.drop 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rl:(qZ.take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 (qZ.take 1) QK (all_first AK (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QJ QI))
-abbrev AL:List St:=((qZ.drop 1).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QN:((qZ.drop 1).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QM:(AL.take 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QL:(AL.drop 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rk:((qZ.drop 1).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 1).take 1) QN (all_first AL (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QM QL))
-abbrev AM:List St:=((qZ.drop 2).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QQ:((qZ.drop 2).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QP:(AM.take 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QO:(AM.drop 9).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rj:((qZ.drop 2).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 2).take 1) QQ (all_first AM (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QP QO))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ri:((qZ.drop 3).take 4).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rh:((qZ.drop 7).take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rg:((qZ.drop 10).take 2).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev AN:List St:=((qZ.drop 12).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QT:((qZ.drop 12).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QS:(AN.take 14).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QR:(AN.drop 14).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rf:((qZ.drop 12).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 12).take 1) QT (all_first AN (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 14 QS QR))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Re:((qZ.drop 13).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rd:((qZ.drop 14).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rc:((qZ.drop 15).take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Rb:((qZ.drop 18).take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Ra:((qZ.drop 21).take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev uS:List St:=((qZ.drop 24).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QY:((qZ.drop 24).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QX:(uS.take 3).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QW:((uS.drop 3).take 5).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QV:((uS.drop 8).take 4).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QU:(uS.drop 12).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q9:((qZ.drop 24).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 24).take 1) QY (all_first uS (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 3 QX (all_next uS (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 3 5 QW (all_next uS (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 8 4 QV QU))))
-abbrev AO:List St:=((qZ.drop 25).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q1:((qZ.drop 25).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q0:(AO.take 19).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma QZ:(AO.drop 19).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q8:((qZ.drop 25).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 25).take 1) Q1 (all_first AO (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 19 Q0 QZ))
-abbrev AP:List St:=((qZ.drop 26).take 1).flatMap (kidsL lw lr 0x20820820820820820820820820820820820820820820820820820820820 12)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q4:((qZ.drop 26).take 1).all (fun s=>!isGoalW mT s.ws)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q3:(AP.take 14).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q2:(AP.drop 14).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q7:((qZ.drop 26).take 1).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 10 ((qZ.drop 26).take 1) Q4 (all_first AP (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 12) 14 Q3 Q2))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q6:((qZ.drop 27).take 5).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Q5:(qZ.drop 32).all (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
-abbrev Sd:List ℕ:=[3823,2031,3567,3055,4015,3951,4079,3831,2039,3575,3063,4023,3959,4087,3835,2043,3579,3067,4027,3963,4091,3837,2045,3581,3069,4029,3965,4093,3838,2046,3582,3070,4030,3966,4094,3807,2015,3551,3039,3999,3935,4063,3839,2047,3583,3071,4031,3967,4095]
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma uu:(((((((n6.all (fun r=>[lV,lF,lQ].contains r))&&(chkTr (unpackSw 0xe212301f0601640a1) tP sH ag cy))&&(chkTr (unpackSw 0x68770175f6d364d08b1630d70512e12551cf5215a35e449f5644d24603e08e2) su om ag bj))&&(chkTr (unpackSw 0x2475530c185f6d93cd) rf pw ag a5))&&((((checkNodeS lw mT mU lr ul 0x9e79e79e5964924924922 14 lp)&&(chkKill qF 11 14 al))&&(chkTr (unpackSw 0xe20a112306016401f) 51254590400 ly INP_ALL fu))&&(checkNodeS lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14 lq)))&&(((true&&true)&&true)&&true))&&(((true&&true)&&true)&&true))=true:=by decide +kernel
-lemma Qy:T lT INP_ALL 11 oG:=B lV (I (H (G pb))) Qv (rootFree_reqMono (G (G uu)) Qw)
-lemma QA:T lT INP_ALL 11 mj:=B lF (I (G (H pd))) Qx Qy
-lemma QB:T lT INP_ALL 11 []:=B lQ (H (H (G pb))) Qz QA
-lemma D8:X lT INP_ALL 11:=subRefuteFrom_of_rootFree QB
-lemma QF:X tP ag 9:=U _ (H (G uu)) (Z (G (I (G o8))) xk)
-lemma QG:X su ag 9:=U _ (F (G uu)) (Z (F (I (G pf))) uL)
-lemma QH:X rf ag 6:=U _ (I (G uu)) (Z (I (F (G o6))) wq)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Sa:T lw ag 14 nR:=N (G (H uu)) (E (Y 4031 D8) (E QF (E wJ (E DD (E QG (E xk (E wL (E (Y 4031 yc) (E zd (E (Y 4031 wF) (E (Y 4031 C0) (E (Y 4031 zU) (E (Y 4031 x8) (E QH J)))))))))))))) (expandR lw mT mU lr ul 11 (Rq lw mT lp ag nR lr ul 0x9e79e79e5964924924922 14) QE (all_first AJ (Fn lw mT mU lr ul 13) 8 QD QC))
-lemma Sb:T lw al 14 [63,rR,nr,mR,mi,mq,lF,l5,lQ,lV,lG]:=killP (H (H uu)) wO
-lemma Rn:X 51254590400 INP_ALL 10:=U _ (F (H uu)) (Y 3031 wT)
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Sc:T lw INP_ALL 14 nx:=N (I (H uu)) (E D8 (E wR (E zZ (E xV (E D4 (E DU (E Ca (E wT (E xC (E Rn (E Do (E D3 (E Cy (E xZ (E yc (E zA (E wB (E xW (E wM (E uM (E D1 (E xN (E wN (E xA (E xT (E wz (E zR (E CO (E DE (E zh (E wo (E zf (E Db (E uK (E up (E zI (E t7 (E u4 (E zV J))))))))))))))))))))))))))))))))))))))) (expandR lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 11 (Rq lw mT lq INP_ALL nx lr 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14) Rm (all_first qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 1 Rl (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 1 1 Rk (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 2 1 Rj (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 3 4 Ri (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 7 3 Rh (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 10 2 Rg (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 12 1 Rf (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 13 1 Re (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 14 1 Rd (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 15 3 Rc (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 18 3 Rb (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 21 3 Ra (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 24 1 Q9 (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 25 1 Q8 (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 26 1 Q7 (all_next qZ (Fn lw mT mU lr 0x20820820820820820820820820820820820820820820820820820820820 13) 27 5 Q6 Q5)))))))))))))))))
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-lemma Se:X 68719476735 INP_ALL 14:=coverTop (masks:=Sd) (by decide +kernel) (E Ro (E Rp (E Rr (E Rs (E Ru (E Rv (E Rw (E Rx (E Ry (E Rz (E RA (E RB (E RC (E RD (E RE (E RF (E RG (E RH (E RI (E RJ (E RK (E RL (E RM (E RN (E RO (E RP (E RQ (E RR (E RS (E RT (E RU (E RV (E RW (E RX (E RY (E RZ (E R0 (E R1 (E R2 (E R3 (E R4 (E R5 (E R6 (E R7 (E R8 (E R9 (E Sa (E Sb (E Sc J)))))))))))))))))))))))))))))))))))))))))))))))))
+abbrev A0:=1863687
+abbrev A4:=5857302
+abbrev AW:=3461133
+abbrev AX:=7987230
+abbrev AY:=7190208
+abbrev AZ:=1331205
+abbrev EA:=732868608
+abbrev EB:=903089525
+abbrev EC:=630458725
+abbrev ED:=426088000
+abbrev EE:=426086400
+abbrev EF:=639258627
+abbrev EG:=453097152
+abbrev EH:=869010675
+abbrev EI:=771943342
+abbrev EJ:=494143325
+abbrev Ef:=839068850
+abbrev Eg:=671252520
+abbrev Eh:=671091240
+abbrev Ei:=687868480
+abbrev Ej:=715825194
+abbrev Ek:=392000960
+abbrev El:=664535079
+abbrev Em:=238551054
+abbrev En:=511180830
+abbrev Eo:=647651366
+abbrev Ep:=119304192
+abbrev Er:=771940398
+abbrev Es:=596523200
+abbrev Et:=939524152
+abbrev Eu:=251720655
+abbrev Ev:=503441310
+abbrev Ew:=443129856
+abbrev Ex:=855846963
+abbrev Ey:=788532207
+abbrev Ez:=800852975
+abbrev l3:=0x7ffffffffffffffffffffff
+abbrev l5:=0xfffffffffffffffffffffffff
+abbrev l7:=32723558430
+abbrev l8:=0x40839a3024543e058c51e4865647096036e11852630df
+abbrev l9:=4363141380
+abbrev lA:=68719476735
+abbrev lB:=0x7fffffffffffffff
+abbrev lC:=788724719
+abbrev lE:=0xfffffffffffffffffffffffffffffffffffffff
+abbrev lF:=0x7ffffffffffffffffffffffff
+abbrev lH:=66537656189
+abbrev lJ:=1090785345
+abbrev lK:=34905131040
+abbrev lM:=32220241950
+abbrev lN:=0xffffffffffffffffffffffffffffffff
+abbrev lO:=66537902141
+abbrev lQ:=64340868859
+abbrev lT:=31146233885
+abbrev lU:=8726282760
+abbrev lV:=0xffffffffffffffff
+abbrev lW:=25088062935
+abbrev lX:=33294251999
+abbrev lY:=385971671
+abbrev lZ:=17452565520
+abbrev lw:=0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+abbrev lx:=0xffffffffffffffffffffffff
+abbrev ly:=0x3fffffffffffffffffffffffffffffffffffff
+abbrev lz:=0x3ffffffffffffffffffffffffffffffffffffff
+abbrev m3:=33294251968
+abbrev m8:=62159588985
+abbrev mH:=855850227
+abbrev mI:=664697319
+abbrev mL:=32715694110
+abbrev mQ:=637686219
+abbrev mR:=151038500
+abbrev mS:=0x601230a101f1640e2
+abbrev mU:=25088061463
+abbrev mV:=16515072
+abbrev mX:=12718920155
+abbrev mY:=56000556580
+abbrev ma:=0xffffffffffffffffffffffffffffffffffff
+abbrev ml:=766958445
+abbrev mm:=1056964608
+abbrev mo:=0xfffffffffffffff
+abbrev ms:=2233928386592
+abbrev mt:=33806219231
+abbrev mu:=67645734912
+abbrev mv:=766774125
+abbrev mx:=2181570690
+abbrev my:=766955565
+abbrev n3:=30534533148
+abbrev n6:=10537357337
+abbrev n7:=56000544804
+abbrev n8:=12650221787
+abbrev n9:=51690647072
+abbrev nC:=587345955
+abbrev nJ:=62292467770
+abbrev nK:=30072225820
+abbrev nO:=869216307
+abbrev nQ:=721599211
+abbrev nc:=64356331579
+abbrev nd:=31146235741
+abbrev nf:=0xfffffffffffffffffffff
+abbrev ng:=922975735
+abbrev nj:=8521760
+abbrev nl:=0x41259871e28c0601240a101f1630e2
+abbrev nq:=545392672
+abbrev nt:=10537140569
+abbrev nu:=56000515620
+abbrev nv:=258048
+abbrev o0:=687868521
+abbrev o1:=664694823
+abbrev o2:=0x820820820820820
+abbrev oA:=31146235712
+abbrev oB:=21496079364
+abbrev oC:=11812819419
+abbrev oD:=21481432580
+abbrev oJ:=0x820820820820
+abbrev oM:=0x4f65b1c94d57e134311115075c2ca5d68e244400d
+abbrev oN:=27917395584
+abbrev oO:=32220241920
+abbrev oP:=22900901205
+abbrev oQ:=11108171802
+abbrev oR:=21615386628
+abbrev oS:=49085337600
+abbrev oV:=3591983571
+abbrev oW:=0x3464023853044433c14c35865024815c554465e71e69e61c1c52832061842c22417e48a48247a2
+abbrev oZ:=822086769
+abbrev ob:=0x7fffffffffffff
+abbrev oh:=11451115
+abbrev oq:=596520960
+abbrev os:=654473703
+abbrev ot:=30072225792
+abbrev ou:=30064772892
+abbrev ov:=0x8c67818447c2885803
+abbrev ow:=34359738367
+abbrev oy:=63250341946
+abbrev oz:=31146116957
+abbrev p0:=30534534940
+abbrev p3:=23628177430
+abbrev p4:=28353601536
+abbrev p5:=251719695
+abbrev p6:=30064885788
+abbrev p7:=10739073050
+abbrev p8:=21481168900
+abbrev p9:=161745444
+abbrev pA:=26172456984
+abbrev pB:=22900901184
+abbrev pC:=61069066296
+abbrev pD:=0x75d2cb8e31455d7451
+abbrev pE:=32212379550
+abbrev pF:=55616679987
+abbrev pG:=65446871100
+abbrev pH:=62277267130
+abbrev pI:=31632774976
+abbrev pJ:=587348160
+abbrev pK:=318846144
+abbrev pL:=9150170671482912
+abbrev pM:=630607909
+abbrev pQ:=0x6d969a0cd01008e04f11115255351425018d20f1ce2912d284d79080e7cf8918d2
+abbrev pU:=570564642
+abbrev pV:=620759397
+abbrev pW:=27924209664
+abbrev pX:=44711283264
+abbrev pY:=21481422852
+abbrev pZ:=40812306432
+abbrev pv:=2080
+abbrev px:=30072111132
+abbrev py:=22906404885
+abbrev q1:=0x6d65500411c76534cd3597df71759160d48d69550f7585d2
+abbrev q2:=1039650877
+abbrev q5:=3670030
+abbrev q6:=25082032151
+abbrev q7:=22906404864
+abbrev q8:=38168309760
+abbrev q9:=20719939584
+abbrev qA:=27263078400
+abbrev qB:=31625054016
+abbrev qD:=32212379520
+abbrev qE:=27262977600
+abbrev qF:=10383399
+abbrev qG:=61069069880
+abbrev qH:=0x5d775d8e34512cb145
+abbrev qJ:=31632656221
+abbrev qK:=59070443575
+abbrev qM:=133152
+abbrev qN:=0xa10600e216412301f
+abbrev qO:=0x20820820820820820
+abbrev qR:=323825664
+abbrev qS:=681574440
+abbrev qT:=218104653
+abbrev qU:=391999488
+abbrev qV:=889195893
+abbrev qW:=391999511
+abbrev qX:=4294967295
+abbrev qY:=12247086
+abbrev qZ:=0xffffffffffff
+abbrev qa:=49085156160
+abbrev qb:=28998219456
+abbrev qc:=0x5cc75250968f4c71d364d3597df04159328771940d89f10148760d54a6d0
+abbrev qd:=0x69d08b10914c0070ca048517391823
+abbrev qe:=0x6d00411c764d4d33597df71168f752
+abbrev qf:=0x40d59364870768960b74c6ca10189f
+abbrev qg:=0x1c771168f75264d60e6d04d30417df
+abbrev qh:=11983725
+abbrev ql:=352322880
+abbrev qm:=579477504
+abbrev qn:=704815146
+abbrev qo:=630456357
+abbrev qp:=749731884
+abbrev qq:=9664811033
+abbrev qr:=783999022
+abbrev qs:=323826880
+abbrev qt:=855641331
+abbrev qu:=605028681
+abbrev qv:=937393655
+abbrev qw:=3408717
+abbrev qx:=7722845
+abbrev qy:=60129771576
+abbrev qz:=28353495040
+abbrev r3:=40358903808
+abbrev r4:=0x1931d42152562972d8
+abbrev r5:=31146233856
+abbrev r6:=18538893312
+abbrev r7:=26843648000
+abbrev r8:=29444124672
+abbrev r9:=14176748352
+abbrev rA:=234938382
+abbrev rB:=306782208
+abbrev rC:=0x5984948a47a071275160e64d68f6d028c188106002
+abbrev rD:=11182122
+abbrev rF:=117469191
+abbrev rG:=285213777
+abbrev rI:=754977645
+abbrev rJ:=698781737
+abbrev rK:=0x31f42289028a59671c1043617cf1c94d565b043464
+abbrev rL:=639259075
+abbrev rN:=605180233
+abbrev rO:=161778212
+abbrev rP:=0x6dd69a0c508255751424b20885178d80e7cf8908d2
+abbrev rQ:=0x54a50958b4c75cc4880413dc39b41d35945e31a7df
+abbrev rS:=801042479
+abbrev rT:=0x417df68f75264d60e6d07115095cc4c748854a58b
+abbrev rV:=1048575
+abbrev rW:=3591983123
+abbrev rX:=4032
+abbrev rZ:=0x6d071164e68f75260d
+abbrev ra:=30534534912
+abbrev rb:=50164067200
+abbrev rc:=12180345307
+abbrev rd:=21625873924
+abbrev re:=30064887580
+abbrev rf:=25769902104
+abbrev rg:=15032386432
+abbrev rh:=49073359680
+abbrev ri:=0x6037557096e164f7848d688a7d01852d71d115304d4d2
+abbrev rj:=32723558400
+abbrev rk:=53435433009
+abbrev rl:=53448278065
+abbrev rm:=64440483900
+abbrev rn:=44722196480
+abbrev ro:=31625170973
+abbrev rp:=31632773149
+abbrev rq:=25088061440
+abbrev rs:=21496078340
+abbrev rz:=100687878
+abbrev s3:=5857280
+abbrev s4:=16788512
+abbrev s5:=10117120
+abbrev s6:=0x58371b40f1158a12895c64c2544481
+abbrev s7:=0x41259828c0a101f1240e216306071e
+abbrev s8:=6124992
+abbrev s9:=1863680
+abbrev sB:=46892494848
+abbrev sC:=25082033600
+abbrev sD:=11812819392
+abbrev sE:=21481432576
+abbrev sF:=117469184
+abbrev sG:=553785408
+abbrev sH:=839061715
+abbrev sI:=605179913
+abbrev sJ:=161775652
+abbrev sK:=783810606
+abbrev sL:=738200364
+abbrev sM:=302064768
+abbrev sN:=755161965
+abbrev sO:=654313959
+abbrev sP:=460173312
+abbrev sQ:=732868651
+abbrev sR:=906187219
+abbrev sW:=7518056448
+abbrev sX:=195567
+abbrev sY:=9664811353
+abbrev sc:=0x5988a471e28c412106
+abbrev sd:=0x14344f75b8e15d52c9
+abbrev se:=0x54a50958b4c85cc487
+abbrev sf:=30541873180
+abbrev sg:=0x55724b0c53d16dd863
+abbrev sh:=11106598938
+abbrev si:=21609095172
+abbrev sj:=28353601562
+abbrev sk:=27269632000
+abbrev sl:=11799405
+abbrev sn:=31632656192
+abbrev so:=57811402805
+abbrev sp:=22906490901
+abbrev sq:=0x820820820820820820
+abbrev sr:=25438244
+abbrev ss:=47994372096
+abbrev su:=65514246013
+abbrev sv:=62174531193
+abbrev sw:=12650745883
+abbrev sx:=51705585696
+abbrev sy:=21481424388
+abbrev t0:=83886405
+abbrev t1:=13312050
+abbrev t4:=16786436
+abbrev t5:=143395
+abbrev t6:=29630496
+abbrev t7:=10791456
+abbrev tA:=22900899840
+abbrev tB:=44023582720
+abbrev tC:=20406153216
+abbrev tD:=13962052416
+abbrev tE:=13962104832
+abbrev tF:=15267266560
+abbrev tG:=15036112896
+abbrev tH:=40349206848
+abbrev tI:=22900899861
+abbrev tJ:=20724920320
+abbrev tK:=31625054045
+abbrev tL:=57797512565
+abbrev tM:=16110060480
+abbrev tN:=28991141568
+abbrev tO:=62159818809
+abbrev tP:=61083746360
+abbrev tQ:=22554083349
+abbrev tR:=65431146300
+abbrev tS:=44034333248
+abbrev tT:=28998219483
+abbrev tU:=41886314496
+abbrev tV:=49073544000
+abbrev tX:=9318435
+abbrev tY:=262143
+abbrev tZ:=11714604
+abbrev ta:=0x31150948b58754a5cc4c80057a361d
+abbrev tb:=0x3434053823014463c44d565b1c97e1
+abbrev tc:=14377014
+abbrev td:=0x2832052c61c218124471b40f5958a1
+abbrev te:=0x3117a319d49760b0051da21b25c2de
+abbrev tg:=0x2cb0a10600e216312401f4515d775d
+abbrev th:=16788516
+abbrev ti:=0x5234665e7e44d81cc00d1110d008f
+abbrev tj:=477102108
+abbrev tk:=688033833
+abbrev tm:=687865897
+abbrev tn:=369185235
+abbrev tp:=352321557
+abbrev tq:=357827925
+abbrev tr:=596520995
+abbrev ts:=839585811
+abbrev tu:=0x3fffffffffffff
+abbrev tv:=494260253
+abbrev tw:=570560715
+abbrev tx:=151038496
+abbrev tz:=392000983
+abbrev uB:=5324820
+abbrev uC:=183084
+abbrev uD:=174762
+abbrev uE:=178923
+abbrev uF:=5059776
+abbrev uH:=191406
+abbrev uJ:=2145
+abbrev uK:=3993615
+abbrev uf:=587204800
+abbrev ug:=340787220
+abbrev uh:=91542
+abbrev ui:=318844928
+abbrev uj:=822083633
+abbrev uk:=620759360
+abbrev ul:=852172850
+abbrev um:=374956054
+abbrev un:=834931825
+abbrev uo:=721596459
+abbrev up:=486541149
+abbrev uq:=620910949
+abbrev ur:=0x820820820820820820820
+abbrev v0:=0x8c68037817c2885844
+abbrev v2:=48330365760
+abbrev v3:=26843649600
+abbrev v4:=0x6957586546136d6717
+abbrev v5:=0x4c85cc48758b54a509
+abbrev v6:=46892497600
+abbrev v7:=28353603200
+abbrev v8:=63250108090
+abbrev v9:=27917395610
+abbrev vA:=55616471091
+abbrev vB:=0x7a261c49600431018a
+abbrev vC:=63250104378
+abbrev vD:=23991509014
+abbrev vE:=38177484800
+abbrev vF:=0x2c61812442031c2285
+abbrev vG:=0x28c5981068a471e412
+abbrev vH:=24702186944
+abbrev vI:=16357848000
+abbrev vJ:=16110121920
+abbrev vK:=0x7c28037818448c6885
+abbrev vL:=35996182690
+abbrev vM:=44034330624
+abbrev vN:=0x4c858b5094875cc54a
+abbrev vO:=0x54a58b4c85095cc487
+abbrev vQ:=31146116928
+abbrev vR:=64424759100
+abbrev vS:=0x2151d42562d8297193
+abbrev vT:=40359055360
+abbrev vU:=41876093376
+abbrev vV:=54761041971
+abbrev vW:=13581555
+abbrev vX:=0x5536d93cd0c185f247
+abbrev vY:=44711448576
+abbrev vZ:=42540628416
+abbrev vf:=30534533120
+abbrev vg:=30064885760
+abbrev vh:=60129771520
+abbrev vi:=30064887552
+abbrev vj:=0x1d42972d8193256215
+abbrev vk:=21480079380
+abbrev vl:=44711280640
+abbrev vm:=13958644544
+abbrev vn:=0x50948758b54a5cc4c8
+abbrev vo:=0x71168f75264e6d060d
+abbrev vp:=0x1d42152d8193297256
+abbrev vq:=32715696000
+abbrev vr:=31625172800
+abbrev vs:=22554083328
+abbrev vt:=30072111104
+abbrev vu:=32715573150
+abbrev vv:=0x20f18d2502912d21ce
+abbrev vw:=27263078425
+abbrev vx:=22554169365
+abbrev vy:=23622411670
+abbrev vz:=49392315264
+abbrev w1:=0x6016401f1230e20a1
+abbrev w2:=0x8682469e39251820c
+abbrev wc:=27262977625
+abbrev wd:=23622411648
+abbrev we:=46182349504
+abbrev wf:=16506942
+abbrev wg:=42540625920
+abbrev wh:=31138633536
+abbrev yj:=0x47a261c31049618a
+abbrev yk:=5370040320
+abbrev yl:=0x531161d7a349718b
+abbrev ym:=659659
+abbrev A3:=[rX,lU]
+abbrev a1:=[(os,10)]
+abbrev a2:=inpA 1416
+abbrev a3:=inpA 2264
+abbrev a4:=inpA 1238
+abbrev a5:=inpA 1073
+abbrev a6:=inpA 3121
+abbrev a7:=inpA 3999
+abbrev a8:=inpA 2392
+abbrev a9:=inpA 2569
+abbrev aA:=inpA 3579
+abbrev aB:=inpA 3067
+abbrev aC:=inpA 4027
+abbrev aD:=inpA 2039
+abbrev aE:=inpA 4015
+abbrev aF:=inpA 4029
+abbrev aG:=inpA 3831
+abbrev aH:=inpA 3567
+abbrev aI:=inpA 2046
+abbrev aJ:=inpA 3070
+abbrev aK:=inpA 3069
+abbrev aL:=inpA 3055
+abbrev aM:=inpA 897
+abbrev aN:=inpA 3551
+abbrev aO:=inpA 3581
+abbrev aP:=inpA 197
+abbrev aQ:=inpA 1825
+abbrev aR:=inpA 3959
+abbrev aS:=inpA 3837
+abbrev aT:=inpA 3823
+abbrev aU:=inpA 3965
+abbrev aV:=inpA 3807
+abbrev aW:=inpA 3835
+abbrev aX:=inpA 3935
+abbrev aY:=inpA 3582
+abbrev aZ:=inpA 2015
+abbrev ad:=inpA 4091
+abbrev ae:=inpA 4087
+abbrev af:=inpA 4079
+abbrev ag:=inpA 3071
+abbrev ah:=inpA 4031
+abbrev ai:=inpA 3583
+abbrev aj:=inpA 2047
+abbrev ak:=inpA 4093
+abbrev al:=inpA 4094
+abbrev an:=inpA 3967
+abbrev ao:=inpA 2031
+abbrev ap:=inpA 4063
+abbrev aq:=inpA 3063
+abbrev ar:=inpA 3839
+abbrev au:=inpA 3951
+abbrev aw:=inpA 3575
+abbrev ax:=inpA 3039
+abbrev ay:=inpA 4023
+abbrev az:=inpA 2045
+abbrev b2:=inpA 452
+abbrev b3:=inpA 2242
+abbrev b4:=inpA 281
+abbrev b5:=inpA 277
+abbrev b6:=inpA 156
+abbrev b7:=inpA 86
+abbrev b8:=inpA 2708
+abbrev b9:=inpA 916
+abbrev bA:=inpA 612
+abbrev bB:=inpA 860
+abbrev bC:=inpA 198
+abbrev bD:=inpA 610
+abbrev bE:=inpA 1702
+abbrev bF:=inpA 2393
+abbrev bG:=inpA 2200
+abbrev bH:=inpA 1200
+abbrev bI:=inpA 369
+abbrev bJ:=inpA 456
+abbrev bK:=inpA 204
+abbrev bL:=inpA 1840
+abbrev bM:=inpA 325
+abbrev bN:=inpA 332
+abbrev bO:=inpA 2117
+abbrev bP:=inpA 1345
+abbrev bQ:=inpA 1043
+abbrev bR:=inpA 1957
+abbrev bS:=inpA 2381
+abbrev bT:=inpA 3267
+abbrev bU:=inpA 477
+abbrev bV:=inpA 2906
+abbrev bW:=inpA 1635
+abbrev bX:=inpA 2505
+abbrev bY:=inpA 2519
+abbrev bZ:=inpA 1461
+abbrev bd:=inpA 805
+abbrev bf:=inpA 1329
+abbrev bg:=inpA 756
+abbrev bh:=inpA 3966
+abbrev bi:=inpA 928
+abbrev bj:=inpA 3395
+abbrev bk:=inpA 2503
+abbrev bl:=inpA 2437
+abbrev bn:=inpA 1717
+abbrev bo:=inpA 2891
+abbrev bp:=inpA 3963
+abbrev bq:=inpA 1346
+abbrev br:=inpA 2069
+abbrev bs:=inpA 1328
+abbrev bt:=inpA 1240
+abbrev bu:=inpA 842
+abbrev bv:=inpA 3105
+abbrev bw:=inpA 3075
+abbrev bx:=inpA 323
+abbrev bz:=inpA 1176
+abbrev c2:=inpA 2765
+abbrev c3:=inpA 3838
+abbrev c4:=inpA 4030
+abbrev c5:=inpA 3977
+abbrev c6:=inpA 843
+abbrev c7:=inpA 1849
+abbrev c8:=[(p3,9)]
+abbrev c9:=inpA 2397
+abbrev cA:=inpA 1379
+abbrev cB:=inpA 3465
+abbrev cC:=inpA 1157
+abbrev cD:=inpA 1268
+abbrev cE:=inpA 2262
+abbrev cF:=[(lM,10)]
+abbrev cG:=inpA 1293
+abbrev cH:=inpA 3271
+abbrev cI:=inpA 605
+abbrev cJ:=inpA 3129
+abbrev cK:=inpA 3385
+abbrev cL:=inpA 141
+abbrev cM:=[(lT,10)]
+abbrev cN:=inpA 3275
+abbrev cO:=inpA 2909
+abbrev cP:=inpA 626
+abbrev cQ:=[(py,9)]
+abbrev cR:=inpA 2662
+abbrev cS:=inpA 1351
+abbrev cT:=inpA 1429
+abbrev cU:=inpA 2043
+abbrev cV:=inpA 980
+abbrev cW:=inpA 1701
+abbrev cX:=inpA 3189
+abbrev cY:=[(rI,9)]
+abbrev cZ:=inpA 1360
+abbrev ca:=inpA 2371
+abbrev cb:=inpA 1223
+abbrev cc:=inpA 2440
+abbrev cd:=inpA 1336
+abbrev ce:=inpA 1324
+abbrev cf:=inpA 678
+abbrev cg:=inpA 2822
+abbrev ch:=inpA 1313
+abbrev ci:=inpA 228
+abbrev cj:=inpA 579
+abbrev ck:=inpA 2697
+abbrev cl:=inpA 2755
+abbrev cm:=inpA 1172
+abbrev cn:=inpA 2972
+abbrev co:=inpA 1444
+abbrev cp:=inpA 932
+abbrev cq:=[(nK,9)]
+abbrev cr:=inpA 950
+abbrev cs:=inpA 1421
+abbrev ct:=inpA 1330
+abbrev cu:=inpA 692
+abbrev cv:=inpA 725
+abbrev cw:=inpA 1496
+abbrev cx:=inpA 1320
+abbrev cy:=inpA 1367
+abbrev cz:=inpA 2839
+abbrev d0:=inpA 2951
+abbrev d1:=inpA 2930
+abbrev d2:=inpA 1897
+abbrev d3:=inpA 1331
+abbrev d4:=inpA 1319
+abbrev d5:=[(px,8)]
+abbrev d6:=[(oO,9)]
+abbrev d7:=inpA 886
+abbrev d8:=inpA 1159
+abbrev d9:=inpA 1242
+abbrev dA:=inpA 2627
+abbrev dB:=inpA 2701
+abbrev dC:=inpA 2476
+abbrev dD:=inpA 1260
+abbrev dE:=inpA 874
+abbrev dF:=inpA 851
+abbrev dG:=inpA 903
+abbrev dH:=inpA 2253
+abbrev dI:=inpA 404
+abbrev dJ:=inpA 1842
+abbrev dK:=inpA 1827
+abbrev dL:=inpA 1869
+abbrev dM:=inpA 596
+abbrev dN:=inpA 1061
+abbrev dO:=[(qR,7)]
+abbrev dP:=inpA 1498
+abbrev dQ:=inpA 594
+abbrev dR:=inpA 946
+abbrev dS:=inpA 1094
+abbrev dT:=[(uh,8)]
+abbrev dU:=inpA 1285
+abbrev dV:=inpA 3077
+abbrev dW:=inpA 2196
+abbrev dX:=inpA 1541
+abbrev dY:=[(p6,8)]
+abbrev dZ:=inpA 629
+abbrev da:=inpA 2973
+abbrev db:=inpA 1006
+abbrev dc:=[(o0,8)]
+abbrev de:=inpA 3301
+abbrev df:=[(uo,9)]
+abbrev dg:=inpA 3543
+abbrev dh:=[(p5,9)]
+abbrev di:=inpA 2525
+abbrev dj:=inpA 269
+abbrev dk:=inpA 1316
+abbrev dl:=inpA 1816
+abbrev dm:=inpA 2307
+abbrev dn:=inpA 1318
+abbrev dp:=inpA 684
+abbrev dq:=inpA 216
+abbrev dr:=inpA 2580
+abbrev ds:=inpA 624
+abbrev dt:=inpA 354
+abbrev du:=inpA 356
+abbrev dv:=inpA 3241
+abbrev dw:=inpA 2563
+abbrev dx:=[(ot,8)]
+abbrev dy:=inpA 653
+abbrev dz:=inpA 2840
+abbrev e0:=inpA 2759
+abbrev e1:=inpA 2887
+abbrev e2:=inpA 331
+abbrev e3:=inpA 2918
+abbrev e4:=inpA 894
+abbrev e5:=inpA 606
+abbrev e6:=inpA 3337
+abbrev e7:=inpA 2377
+abbrev e8:=inpA 1574
+abbrev e9:=inpA 2703
+abbrev eA:=inpA 3139
+abbrev eB:=inpA 1742
+abbrev eC:=inpA 2969
+abbrev eD:=inpA 1002
+abbrev eE:=inpA 967
+abbrev eF:=inpA 2684
+abbrev eG:=inpA 3635
+abbrev eH:=inpA 2364
+abbrev eI:=inpA 3373
+abbrev eJ:=inpA 2499
+abbrev eK:=inpA 1867
+abbrev eL:=inpA 1807
+abbrev eM:=inpA 1973
+abbrev eN:=inpA 3641
+abbrev eO:=inpA 867
+abbrev eP:=inpA 2389
+abbrev eQ:=inpA 500
+abbrev eR:=inpA 2323
+abbrev eS:=inpA 2360
+abbrev eT:=inpA 3939
+abbrev eU:=[(mv,10)]
+abbrev eV:=inpA 1363
+abbrev eW:=inpA 3897
+abbrev eX:=[(tK,10)]
+abbrev eY:=[(tq,9)]
+abbrev eZ:=inpA 3751
+abbrev ea:=inpA 1370
+abbrev eb:=inpA 2418
+abbrev ec:=inpA 1393
+abbrev ed:=inpA 1933
+abbrev ee:=inpA 1447
+abbrev ef:=[(AX,9)]
+abbrev eg:=inpA 1500
+abbrev eh:=inpA 1486
+abbrev ei:=inpA 3283
+abbrev ej:=inpA 3229
+abbrev ek:=inpA 2292
+abbrev el:=inpA 1076
+abbrev em:=inpA 3600
+abbrev en:=inpA 1716
+abbrev eo:=inpA 941
+abbrev ep:=inpA 935
+abbrev er:=inpA 1485
+abbrev es:=inpA 2329
+abbrev et:=inpA 3753
+abbrev eu:=[(nC,8)]
+abbrev ev:=inpA 1221
+abbrev ew:=inpA 1752
+abbrev ex:=inpA 636
+abbrev ey:=inpA 3123
+abbrev ez:=[(rJ,8)]
+abbrev f0:=inpA 1708
+abbrev f1:=inpA 2643
+abbrev f2:=inpA 2835
+abbrev f3:=inpA 2841
+abbrev f4:=inpA 1230
+abbrev f5:=inpA 1244
+abbrev f6:=inpA 3207
+abbrev f7:=inpA 3213
+abbrev f8:=[(tZ,6),(rD,6),(3727374,6),(10117158,6)]
+abbrev f9:=[(tZ,7),(qn,7),(rA,7),(sK,8),(qY,8),(pU,5),(rz,5)]
+abbrev fA:=inpA 2796
+abbrev fB:=inpA 3363
+abbrev fC:=inpA 2396
+abbrev fD:=inpA 1235
+abbrev fE:=inpA 1884
+abbrev fF:=inpA 2966
+abbrev fG:=inpA 1482
+abbrev fH:=inpA 4035
+abbrev fI:=[(A4,8)]
+abbrev fJ:=inpA 3523
+abbrev fK:=[(lY,10)]
+abbrev fL:=inpA 2550
+abbrev fM:=[(pE,10),(lM,10)]
+abbrev fN:=inpA 1830
+abbrev fO:=inpA 2831
+abbrev fP:=inpA 1838
+abbrev fQ:=[(587202595,5)]
+abbrev fR:=[(pU,5),(805309488,4)]
+abbrev fS:=[(nC,8),(pU,5),(553783329,5),(553650273,5),(pJ,8),(Ef,8),(uf,5),(oZ,7),(587202595,5),(sG,5)]
+abbrev fT:=[(vh,5),(229432,5)]
+abbrev fU:=[(tA,5)]
+abbrev fV:=[(tk,8),(qo,7),(qp,7),(tZ,7),(553783329,5),(qS,5),(tm,5),(167977,5)]
+abbrev fW:=[(43620764160,5),(vl,5),(Ei,5)]
+abbrev fX:=[(pU,5),(qS,5),(qm,5),(qn,7)]
+abbrev fY:=[(r5,9)]
+abbrev fZ:=[(uD,7),(145600,5)]
+abbrev fa:=[(my,10)]
+abbrev fb:=inpA 2903
+abbrev fc:=inpA 3411
+abbrev fd:=inpA 2269
+abbrev fe:=inpA 2773
+abbrev ff:=inpA 1382
+abbrev fg:=inpA 1228
+abbrev fh:=inpA 1384
+abbrev fj:=inpA 1385
+abbrev fk:=inpA 3108
+abbrev fl:=inpA 2261
+abbrev fm:=inpA 1894
+abbrev fn:=inpA 2141
+abbrev fo:=[(sB,9)]
+abbrev fp:=inpA 1653
+abbrev fq:=[(m8,10)]
+abbrev fr:=inpA 501
+abbrev fs:=inpA 850
+abbrev ft:=inpA 1442
+abbrev fu:=inpA 373
+abbrev fv:=inpA 2675
+abbrev fw:=inpA 891
+abbrev fx:=inpA 461
+abbrev fy:=inpA 3031
+abbrev fz:=inpA 2893
+abbrev g0:=[(4792338,5),(rB,5),(tr,8)]
+abbrev g1:=[(oq,6),(ui,5),(uj,5),(587202595,5),(ul,7)]
+abbrev g2:=[(t1,6),(tX,6),(uj,5),(323825683,7)]
+abbrev g3:=[(tX,7),(t1,7)]
+abbrev g4:=[(t1,6),(nC,6),(qR,6),(ul,7),(323825683,7)]
+abbrev g5:=inpA 3293
+abbrev g6:=inpA 2511
+abbrev g7:=inpA 1518
+abbrev g8:=inpA 1014
+abbrev g9:=inpA 975
+abbrev gA:=inpA 1958
+abbrev gB:=[(oO,8),(q5,5),(5767190,5),(px,7),(ot,6)]
+abbrev gC:=[(lM,10),(rj,10)]
+abbrev gD:=[(n3,8)]
+abbrev gE:=[(n3,7),(rA,7),(sj,8)]
+abbrev gF:=[(qz,5),(n3,7),(pA,5),(tF,5),(vg,5),(p6,7)]
+abbrev gG:=[(mL,10),(AX,9)]
+abbrev gH:=[(tG,8)]
+abbrev gI:=inpA 1394
+abbrev gJ:=[(ot,7),(p6,6),(rf,5),(tG,7),(p3,8)]
+abbrev gK:=[(mL,10),(lM,10)]
+abbrev gL:=[(oZ,7),(uf,5)]
+abbrev gM:=inpA 2709
+abbrev gN:=[(qo,6)]
+abbrev gO:=inpA 2521
+abbrev gP:=[(tj,6),(Em,5)]
+abbrev gQ:=inpA 1945
+abbrev gR:=inpA 2515
+abbrev gS:=inpA 3313
+abbrev gT:=inpA 3761
+abbrev gU:=inpA 779
+abbrev gV:=inpA 2641
+abbrev gW:=inpA 921
+abbrev gX:=inpA 476
+abbrev gY:=[(738197548,4),(637689894,5)]
+abbrev gZ:=[(qY,8),(qp,6),(rA,6),(qn,6),(sK,7),(Eo,7),(Er,7)]
+abbrev ga:=[(ot,7),(15036055552,5),(pW,6)]
+abbrev gb:=inpA 2829
+abbrev gc:=inpA 1836
+abbrev ge:=[(tE,7),(ot,7),(px,6)]
+abbrev gf:=[(q9,8),(pK,8),(oN,8),(vr,10)]
+abbrev gg:=[(798912,5),(rB,5),(qR,6)]
+abbrev gh:=[(qA,8),(p0,9),(re,9),(ra,7),(oP,8),(r6,5)]
+abbrev gi:=[(31625172829,12)]
+abbrev gj:=[(qA,7),(p4,7),(r6,5),(r7,5),(20401172480,5),(20719861760,5),(19629416448,5)]
+abbrev gk:=[(qs,9),(s8,8),(qU,8),(91520,5),(sF,5),(s9,5),(s3,5)]
+abbrev gl:=[(r9,7),(419432000,5),(pB,7)]
+abbrev gm:=[(p0,9)]
+abbrev gn:=[(uh,8),(29444124699,10),(vu,10),(31138633565,10)]
+abbrev gp:=[(rF,8)]
+abbrev gq:=[(rz,5),(ui,5),(50344128,5),(sM,5),(90134,5)]
+abbrev gr:=[(qD,9),(re,9),(p0,9),(vr,10),(lY,10),(oN,7),(qE,7),(74898,5),(rG,5)]
+abbrev gt:=[(r7,5),(AW,7),(tE,7),(31138631709,8),(vx,7)]
+abbrev gu:=inpA 2957
+abbrev gv:=inpA 2899
+abbrev gw:=[(nK,8),(31138631709,8),(114716,5),(r7,5)]
+abbrev gx:=[(oZ,7),(tp,5),(uj,5),(t0,5),(uk,5),(ql,5),(pV,7)]
+abbrev gy:=[(rj,10),(lM,10)]
+abbrev gz:=inpA 2982
+abbrev h5:=[(uk,5),(qp,6),(qT,7)]
+abbrev h6:=[(qT,6),(o0,7),(qp,7),(sL,7)]
+abbrev h7:=[(pV,8)]
+abbrev h8:=[(o0,7),(Eh,5),(qS,5),(562298913,5),(t0,5),(uk,5),(pV,7)]
+abbrev h9:=[(qy,7),(pW,7),(rD,7),(t1,7)]
+abbrev hB:=inpA 1943
+abbrev hC:=[(n3,7),(32715571230,8),(rj,9),(511303710,9),(tF,5),(qz,5),(469762076,5),(vD,7)]
+abbrev hE:=inpA 917
+abbrev hG:=inpA 1829
+abbrev hH:=[(p6,6),(15267323904,6),(23622410262,6),(rA,6),(sj,7),(vD,7)]
+abbrev hI:=inpA 2668
+abbrev hJ:=[(mL,9),(511303710,9),(oO,8),(nK,8),(sf,8),(3727374,6),(p4,6),(23622410262,6),(15267323904,6),(Ew,5)]
+abbrev hO:=inpA 1981
+abbrev hQ:=[(pK,8),(q9,8),(qE,8),(32715696030,11)]
+abbrev hU:=inpA 1837
+abbrev hV:=[(tp,5),(117440519,5),(ui,5),(sF,5)]
+abbrev hW:=[(vq,10),(pE,10),(vr,10),(tK,10),(29444124699,10),(lY,10),(oN,7),(qE,7),(p0,8),(re,8),(q6,9),(pA,5),(20719861760,5),(20401172480,5),(ra,6)]
+abbrev hX:=[(rk,8),(pB,8),(pV,8)]
+abbrev hY:=[(rz,5)]
+abbrev hZ:=[(rF,8),(pK,8),(ui,5),(50344128,5),(318768320,5),(117440519,5),(369190294,8),(385877463,8),(rz,5),(sM,5)]
+abbrev hk:=inpA 983
+abbrev i0:=inpA 2676
+abbrev i1:=inpA 1833
+abbrev i2:=[(62174761017,10),(31632773120,9),(tO,9),(my,9),(oS,9),(sf,8),(py,8),(nK,8),(tk,6),(n3,6),(tQ,6),(tI,6)]
+abbrev i3:=[(oP,9),(qa,10),(m8,10),(pF,10),(mv,10),(32715696030,11),(lO,12)]
+abbrev i4:=[(pX,8),(956305017,9),(rk,7),(pC,7),(tm,5),(43620764160,5)]
+abbrev i5:=[(px,7),(tQ,7),(5506389,6),(vQ,7)]
+abbrev i6:=[(24702185472,8),(tJ,8),(rB,5),(q7,6),(tC,6)]
+abbrev i7:=[(A0,8)]
+abbrev i8:=[(qo,7),(798723,5),(10385895,9),(798912,5),(AZ,5),(Es,8),(tr,8)]
+abbrev i9:=[(tr,9)]
+abbrev iA:=inpA 3015
+abbrev iB:=[(Ey,9),(mv,9),(721423083,7),(sK,7),(3933135,7),(El,7)]
+abbrev iC:=inpA 3035
+abbrev iD:=inpA 2780
+abbrev iE:=inpA 2653
+abbrev iF:=[(pM,8)]
+abbrev iG:=inpA 2965
+abbrev iH:=[(tZ,6),(AW,6),(755159085,7),(rJ,7),(pM,7)]
+abbrev iI:=[(qp,7)]
+abbrev iJ:=[(qp,6),(tZ,6),(218157069,6),(qo,6),(755159085,7),(rJ,7)]
+abbrev iK:=[(rn,8),(pG,9),(rm,9),(57811619893,10),(tO,10),(tP,7),(my,9)]
+abbrev iL:=inpA 3027
+abbrev iM:=inpA 2534
+abbrev iN:=[(so,10),(vT,8),(53435633713,8),(pM,8),(sp,9),(AZ,5),(61203517497,7)]
+abbrev iO:=[(ro,10),(lT,10)]
+abbrev iP:=[(AW,7)]
+abbrev iQ:=[(114716,5),(5592405,7)]
+abbrev iR:=[(py,8),(sf,8),(nK,8),(pA,5),(sk,8),(vw,8),(tv,9)]
+abbrev iS:=[(rp,11)]
+abbrev iT:=[(tX,7),(t1,7),(9320640,7),(uF,7),(212211,8)]
+abbrev iU:=[(tv,10)]
+abbrev iV:=[(py,8),(my,9),(oS,9),(rk,7),(pC,7)]
+abbrev iW:=inpA 1909
+abbrev iX:=[(tO,9),(rn,7),(tP,7),(60144451640,7),(sk,7),(rl,7),(rJ,7)]
+abbrev iY:=inpA 2940
+abbrev iZ:=inpA 1652
+abbrev ia:=[(318846163,9)]
+abbrev ib:=[(pJ,8)]
+abbrev ic:=[(oZ,8)]
+abbrev ie:=[(oZ,7),(uf,5),(uj,5),(318768320,5)]
+abbrev ig:=[(qT,7),(qo,7),(qp,7),(sl,8),(rI,8),(qS,5)]
+abbrev ii:=[(rm,10),(pG,10)]
+abbrev ij:=[(oS,11)]
+abbrev ik:=[(rn,8),(971477049,9),(vl,5),(rk,7),(pC,7)]
+abbrev il:=[(rI,8),(qp,7)]
+abbrev im:=inpA 1692
+abbrev io:=[(2929344,5),(6657600,4),(uF,6)]
+abbrev ip:=inpA 1898
+abbrev iq:=[(rI,8),(qp,6),(qo,6),(qw,6),(sl,7)]
+abbrev ir:=inpA 2907
+abbrev it:=inpA 2938
+abbrev iu:=inpA 1914
+abbrev iv:=inpA 3879
+abbrev iw:=inpA 3885
+abbrev ix:=inpA 971
+abbrev iy:=[(187245,7),(62415,7),(162279,7),(uE,7)]
+abbrev iz:=[(uH,8)]
+abbrev j0:=[(El,7),(Eo,7),(AZ,5),(tr,8)]
+abbrev j1:=[(tX,6),(rF,6),(qo,7)]
+abbrev j2:=inpA 469
+abbrev j3:=[(nC,6),(tX,6),(rF,6),(A0,6),(El,7),(pM,7),(Eo,7),(664694784,7)]
+abbrev j4:=[(lM,10),(pI,11),(nd,11),(lO,12),(lH,12),(nc,12),(tQ,7),(tq,8),(qs,8),(o1,9),(511303710,9),(3994575,9),(nJ,9),(oh,9),(qb,9),(ml,11),(vZ,11),(tP,7),(rl,7),(20406153235,7)]
+abbrev j5:=[(qF,9),(pJ,8),(AZ,5),(798912,5),(nC,8)]
+abbrev j6:=[(tk,6),(721423083,7),(uE,7),(sG,5)]
+abbrev j7:=[(uE,8)]
+abbrev j8:=[(pK,6)]
+abbrev j9:=inpA 1750
+abbrev jA:=[(AZ,5),(rJ,7),(qo,7),(698616425,7),(698784320,7),(qh,9),(sN,10)]
+abbrev jB:=inpA 1614
+abbrev jC:=inpA 1628
+abbrev jD:=[(mv,9),(qh,9),(my,9),(AZ,5),(tZ,6),(AW,6),(qo,6),(10918505,7),(rJ,7),(698781696,4)]
+abbrev jE:=[(tv,9)]
+abbrev jF:=[(my,9)]
+abbrev jG:=inpA 3933
+abbrev jH:=[(29451202560,9),(sQ,9),(63366475835,10),(rn,7),(rJ,7),(rl,8)]
+abbrev jI:=[(nJ,9),(nO,9),(tP,7),(60144451640,7),(sk,8)]
+abbrev jJ:=[(nJ,10)]
+abbrev jK:=[(54774411315,10)]
+abbrev jL:=[(62174761017,10),(nJ,9),(29451202560,9),(sQ,9),(tr,8),(rn,7),(tP,7),(rl,7),(rJ,7)]
+abbrev jM:=[(pG,10),(lM,10),(my,10),(pI,11),(nc,12)]
+abbrev jN:=[(ot,7),(tD,6),(6657600,4),(26850203200,7)]
+abbrev jO:=[(qb,10)]
+abbrev jP:=[(tq,8),(qs,8),(5767190,5),(uB,5),(4792338,5),(rB,5),(s8,7),(un,7),(qW,9)]
+abbrev jQ:=[(mI,11)]
+abbrev jR:=[(qE,7),(un,7)]
+abbrev jS:=[(sv,10)]
+abbrev jT:=[(py,9),(oz,10),(lM,10),(pI,11),(tT,11),(qv,12),(64356093691,11),(qs,8),(511303710,9)]
+abbrev jU:=[(ot,7),(r7,5),(13958696960,5)]
+abbrev jV:=[(so,10),(pI,11),(ml,11),(nc,12),(rl,8),(698616425,7),(22554084693,9)]
+abbrev jW:=[(tU,9),(p3,9),(qF,9),(tc,9),(54774411315,10),(pZ,7),(53687296050,7),(24702091287,7),(53687296000,5),(t5,5),(s5,5)]
+abbrev jX:=[(22554084693,9)]
+abbrev jY:=[(oA,10)]
+abbrev jZ:=[(px,7),(tQ,7),(uB,5),(oA,9)]
+abbrev ja:=[(o1,10)]
+abbrev jb:=[(tr,8),(Es,8),(10385895,9),(AZ,5),(s9,5),(tX,6),(10117158,6),(El,7)]
+abbrev jc:=[(tR,10),(pG,10)]
+abbrev jd:=[(tq,8),(qo,6),(un,7),(13897077,7)]
+abbrev je:=[(px,7),(tQ,7),(48330181440,7),(sl,7)]
+abbrev jf:=[(qa,9),(pG,9),(EB,9),(su,10),(sv,10),(qo,6)]
+abbrev jg:=[(rh,9)]
+abbrev jh:=[(qa,10)]
+abbrev ji:=[(pX,7),(o0,7),(qV,8),(tR,9),(so,9),(qp,6)]
+abbrev jj:=[(oP,9),(so,10)]
+abbrev jk:=[(qJ,11)]
+abbrev jl:=[(sn,10)]
+abbrev jm:=[(mv,9),(px,7),(sn,9),(tQ,7),(tq,8)]
+abbrev jn:=inpA 3699
+abbrev jo:=inpA 2387
+abbrev jp:=[(m8,9),(oz,9),(p0,8),(sf,8),(py,8),(rh,8),(qB,8),(rI,8),(5506389,6),(oZ,6),(qE,6),(ou,6),(qp,6)]
+abbrev jq:=[(vM,5)]
+abbrev jr:=[(rD,6),(tX,6),(10918505,7),(798912,5),(11451072,7)]
+abbrev js:=[(nJ,10),(o1,10),(vZ,11),(lH,12),(rm,9),(qh,9),(v2,9),(sv,10),(tP,7),(o0,7)]
+abbrev jt:=[(562298913,5),(pV,7)]
+abbrev ju:=[(11980845,9)]
+abbrev jv:=[(qh,10)]
+abbrev jw:=[(qE,7),(sk,8),(sn,9),(q7,6),(ot,6),(ED,7),(oA,9)]
+abbrev jx:=[(vr,10)]
+abbrev jy:=[(o0,6)]
+abbrev jz:=[(uE,7),(798912,5),(170601,5),(tX,6)]
+abbrev k0:=[(228855,10)]
+abbrev k3:=[(224694,8)]
+abbrev k4:=inpA 2461
+abbrev k5:=[(rF,6),(pK,6),(oZ,6),(208050,6),(uh,6),(uq,7),(sO,7),(162279,7)]
+abbrev k6:=inpA 1503
+abbrev k7:=inpA 2556
+abbrev k8:=inpA 1532
+abbrev k9:=[(tz,10),(25082033623,10),(rq,9),(24702185495,9),(sp,9),(py,8),(uF,6),(rF,6),(23622410262,6)]
+abbrev kA:=[(tK,10),(49085340480,11),(lQ,12),(qD,9),(ml,11),(uH,9)]
+abbrev kB:=[(uo,9),(p5,9)]
+abbrev kC:=[(sX,10)]
+abbrev kD:=[(rI,8),(sX,9),(nQ,9),(EI,9),(Eu,9),(os,9),(845,5),(uk,5)]
+abbrev kE:=[(o0,7),(EI,9),(721599168,7),(p5,8)]
+abbrev kF:=[(uD,7),(sN,9),(721599168,7),(p5,8)]
+abbrev kG:=[(uH,8),(nQ,9),(rI,8),(p5,8)]
+abbrev kH:=[(721599168,7),(uH,8),(nQ,9),(Eu,9),(rI,8),(pJ,6),(rF,6),(pV,6),(EI,9),(sN,9)]
+abbrev kI:=[(lY,10),(tK,10),(66572251070,11),(lC,11),(33806219200,11),(49085340480,11),(lQ,12),(ou,7),(vz,8),(Ev,9),(m8,9),(pH,9),(qh,9),(vH,9),(oA,9),(qb,9),(we,9),(ml,11),(v8,8),(187245,7),(721423083,7),(wc,7),(570566784,5),(74898,5),(1365,5),(1430,5),(ra,6),(sL,6),(uD,6)]
+abbrev kJ:=[(uo,9),(up,9),(uK,9),(AX,9),(tq,9),(mv,10),(qx,10),(tv,10),(qp,7),(tj,7),(Et,5)]
+abbrev kK:=[(tc,9),(rD,7),(229432,5),(114716,5),(3727374,6)]
+abbrev kL:=[(224694,9),(162279,8),(212211,8),(t5,5),(28679,5),(145600,5),(79040,5)]
+abbrev kM:=[(257982,10),(228855,10)]
+abbrev kN:=[(22906492245,11)]
+abbrev kO:=[(q9,8)]
+abbrev kP:=[(py,8),(q6,9),(24702185472,8),(qW,9)]
+abbrev kQ:=[(lY,10),(mU,11)]
+abbrev kR:=[(22906406229,10),(357913941,10)]
+abbrev kS:=[(p3,9),(lY,10)]
+abbrev kT:=[(24702186967,11)]
+abbrev kU:=[(tz,11)]
+abbrev kV:=[(oP,9)]
+abbrev kW:=[(25088062912,11)]
+abbrev kX:=[(pV,7)]
+abbrev kY:=[(uq,8),(qt,8)]
+abbrev kZ:=[(mH,9)]
+abbrev ka:=[(o0,7),(721599168,7)]
+abbrev kb:=[(o0,6),(uD,6),(nC,6),(pJ,6),(721423083,7),(721599168,7)]
+abbrev kc:=inpA 2775
+abbrev kd:=inpA 2806
+abbrev ke:=inpA 1718
+abbrev kf:=inpA 3719
+abbrev kg:=[(qG,8),(60129775160,8),(nQ,9),(29444126400,9),(o0,6),(uD,6),(oy,10),(44711451200,7),(45097331328,6)]
+abbrev kh:=[(sB,9),(uo,9)]
+abbrev kk:=[(pF,10),(v6,9),(29444126400,9),(tN,7),(uE,7),(vV,7),(oZ,7),(sG,5)]
+abbrev kl:=[(qt,7),(un,7)]
+abbrev km:=inpA 3291
+abbrev kn:=inpA 3763
+abbrev ko:=[(29444124699,10),(qE,7),(oN,7),(mH,9),(61203521145,8),(v8,8)]
+abbrev kp:=[(pF,10),(mH,10)]
+abbrev kq:=[(oy,10)]
+abbrev kr:=inpA 1703
+abbrev ks:=[(m8,9),(oy,9),(tO,9),(pH,9),(nQ,9),(v6,9),(29444126400,9),(44711451200,7),(v9,7),(wc,7),(oZ,6),(oN,6),(q8,6),(q9,6),(pK,6),(208050,6)]
+abbrev kt:=[(tU,9),(224694,9),(nJ,10),(lT,10),(lQ,12),(pZ,7),(s3,5)]
+abbrev ku:=inpA 1651
+abbrev kv:=[(sX,10),(m8,10),(rb,10),(pH,10),(su,10),(qv,12),(qV,8),(224694,8),(tR,9),(os,9),(50163878784,7),(771754926,7)]
+abbrev kw:=[(145600,5)]
+abbrev kx:=[(uD,7)]
+abbrev ky:=[(145600,5),(uD,6),(2929344,5),(11451072,7)]
+abbrev kz:=[(sN,9),(qh,9),(mv,9),(uk,5),(845,5),(sL,6),(o0,6)]
+abbrev l6:=[63,rX,nv,mV,mu,lJ,mx,l9,lU,lZ]
+abbrev lD:=[lJ,l9,lU,lK]
+abbrev lG:=[mx,l9,lU,lZ]
+abbrev lI:=[lJ,lU,lK]
+abbrev lL:=[mx,l9,lZ]
+abbrev lP:=[lJ,lU,lZ,lK]
+abbrev lR:=[lJ,l9,lU,lZ]
+abbrev lS:=[lU,lK]
+abbrev la:=[(sB,9),(tV,10),(rb,10),(lT,10),(sn,10),(lM,10),(32715696030,11),(lW,12),(ss,7),(30541873152,7),(r3,7)]
+abbrev lc:=[(16110120960,9),(up,9),(p5,9),(22906406229,10),(pG,10),(lT,10),(qw,7),(rh,8)]
+abbrev ld:=[(qD,9)]
+abbrev le:=[(ot,7),(oN,7),(24702185472,8)]
+abbrev lf:=[(oN,8)]
+abbrev lg:=inpA 718
+abbrev lh:=[(pW,7),(qD,8),(24702185472,8),(r7,5),(20401172480,5),(uF,6),(22554084672,5)]
+abbrev li:=[(lH,12),(937390135,11),(12516335,11),(oy,10),(pG,9),(rm,9),(vR,9),(sB,9),(uo,9),(qV,8),(224694,8),(48330181440,7),(187245,7),(vU,7),(vA,7),(pX,7),(uD,7),(45108338688,7),(47982840576,6),(qp,6),(tZ,6),(tH,6),(tB,5),(704643114,5),(167977,5)]
+abbrev lj:=[(qp,7),(p5,8),(qY,8),(my,9),(qn,6),(EA,7),(sQ,9)]
+abbrev lk:=[(tR,10),(pE,10),(lM,10),(51266908160,11),(lC,11),(lQ,12),(ss,7),(vi,7),(uC,7),(qp,7),(rh,8)]
+abbrev ll:=inpA 2967
+abbrev lm:=[(tN,7),(qb,9),(798723,5)]
+abbrev ln:=[(31138514781,7),(wh,7),(oz,9),(lT,9),(oA,9),(vJ,9),(vH,9),(qx,9),(6125015,9),(tT,10),(798723,5),(3933135,7),(62415,7),(3994575,9)]
+abbrev lp:=[(vy,9),(p3,9)]
+abbrev lq:=[(pE,10)]
+abbrev lr:=[(16110120960,9)]
+abbrev lt:=[(qD,8),(nK,8),(oz,9),(24702185495,9),(uF,6),(uh,6),(5506389,6),(A0,6),(58254,6),(vJ,9),(3994575,9),(vH,9)]
+abbrev lu:=[(lX,12),(tV,10),(so,10),(pF,10),(sC,10),(sN,10),(os,10),(24702185495,9),(oP,9),(721423083,7),(13897077,7),(162279,7),(wc,7),(rk,7)]
+abbrev lv:=[(lX,12),(lQ,12),(lO,12),(lH,12),(lW,12),(33806219200,11),(l7,11),(lC,11),(32715696030,11),(51254590400,11),(q2,10),(25082033623,10),(Ez,10),(29444126400,9),(24702185495,9),(nO,9),(511303710,9),(nJ,9),(pH,9),(nQ,9),(wg,9),(tO,9),(m8,9),(10385895,9),(oz,9),(3994575,9),(vR,9),(31632773120,9),(EH,8),(oO,8),(qY,8),(vz,8),(qB,8),(py,8),(sf,8),(p0,8),(rI,8),(rh,8),(EA,7)]
+abbrev m0:=[63,mu,lJ,mx,lU,lZ,lK]
+abbrev m1:=[63,lJ,mx,l9,lK]
+abbrev m2:=[mu,lJ,mx,lU,lZ,lK]
+abbrev m4:=[lJ,lK]
+abbrev m5:=[63,nv,lJ,l9,lU,lZ,lK]
+abbrev m6:=[lJ,mx,l9,lZ]
+abbrev m7:=[lJ,mx,lU,lZ]
+abbrev m9:=[nv,lJ,l9,lU,lZ,lK]
+abbrev mA:=[63,rX,mu,lJ,mx,l9,lZ]
+abbrev mB:=[63,rX,mu,lJ,mx,lU,lZ]
+abbrev mC:=[63,rX,nv,mV,mm,mu,lJ,mx,l9,lZ]
+abbrev mD:=[lJ,mx,lZ,lK]
+abbrev mE:=[63,nv,mm,mu,lJ,l9,lU,lZ,lK]
+abbrev mF:=[63,nv,mm,mu,lJ,mx,lU,lZ,lK]
+abbrev mG:=[63,rX,nv,mm,mx,l9,lK]
+abbrev mJ:=[63,mm,mx,l9,lU,lZ]
+abbrev mK:=[63,nv,mV,mm,mu,mx,l9,lU,lZ]
+abbrev mM:=[lJ,l9,lU,lZ,lK]
+abbrev mN:=[lJ,mx,lU,lZ,lK]
+abbrev mO:=[63,rX,nv,mm,lJ,mx,l9,lU,lK]
+abbrev mP:=[mx,lZ]
+abbrev mT:=[63,rX,mm,lJ,mx,l9]
+abbrev mW:=[63,rX,mV,mu,lJ,lU,lZ,lK]
+abbrev mZ:=[63,rX,nv,mm,l9,lK]
+abbrev mb:=[63,rX,mV,mm,mu,lJ,mx,l9,lZ]
+abbrev md:=[63,mm,mu,lJ,mx,lU,lZ,lK]
+abbrev me:=[lJ,lZ]
+abbrev mf:=[63,rX,nv,mV,mu,lJ,mx,lU,lZ]
+abbrev mg:=[63,mV,mm,mu,mx,l9,lU,lZ]
+abbrev mh:=[63,nv,mu,lJ,l9,lU,lZ,lK]
+abbrev mi:=[lJ,l9,lZ]
+abbrev mj:=[63,rX,mm,mu,lJ,mx,l9,lZ]
+abbrev mk:=[63,rX,mV,mu,lJ,mx,lU,lZ]
+abbrev mn:=[lU]
+abbrev mq:=[lJ]
+abbrev mr:=[63,rX,nv,mm,lJ,mx,l9,lK]
+abbrev mw:=[63,mV,mm,mx,l9,lU,lZ]
+abbrev mz:=[63,rX,mu,lJ,lU,lZ,lK]
+abbrev n0:=[63,rX,nv,mV,mm,lJ,mx,l9,lU,lZ,lK]
+abbrev n1:=[63,rX,nv,mV,mm,mu,lJ,mx,l9,lU,lZ]
+abbrev n2:=[63,rX,mV,mm,mu,lU]
+abbrev n4:=[l9,lU,lZ]
+abbrev n5:=[l9,lU,lK]
+abbrev nA:=[nv,mV,mm,mu]
+abbrev nB:=[63,rX,nv,mV,mm,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nD:=[mu,lJ,mx,l9,lZ]
+abbrev nE:=[mu,lJ,mx,lU,lZ]
+abbrev nF:=[63,rX,nv,mm,lK]
+abbrev nG:=[rX,nv,mV,mm,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nH:=[l9,lK]
+abbrev nI:=[63,nv,mV,mm,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nL:=[63,rX,mm]
+abbrev nM:=[63,mx,l9,lK]
+abbrev nN:=[63,rX,mV,mm,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nP:=[63,rX,nv,mm,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nR:=[mV]
+abbrev nS:=[63,rX,nv,mV,mu,lJ,mx,l9,lU,lZ,lK]
+abbrev nT:=[63,rX,nv,mV,mm,mu,lJ,mx,lU,lZ,lK]
+abbrev nU:=[63,rX,nv,mV,mm,mu,lJ,mx,l9,lZ,lK]
+abbrev nV:=[63,rX,nv,mV,mm,mu,mx,l9,lU,lZ,lK]
+abbrev nW:=[nv,mm]
+abbrev nX:=[lJ,lZ,lK]
+abbrev nY:=[63,rX,lJ,mx,l9,lU]
+abbrev nZ:=[rX,nv,mm,lZ]
+abbrev nh:=[63,rX,mm,lJ,mx,l9,lU]
+abbrev ni:=[lZ]
+abbrev nm:=[63,mu,lJ,lU,lZ,lK]
+abbrev nn:=[63,rX,lJ,mx,l9]
+abbrev np:=[63,rX,mm,lJ,mx]
+abbrev nr:=[63,mu,lJ,mx,l9,lZ]
+abbrev ns:=[63,mu,lJ,mx,lU,lZ]
+abbrev nx:=[63,lJ,mx,l9,lU,lK]
+abbrev ny:=[63,rX,mV,mm,lU]
+abbrev nz:=[mu,lJ,lU,lZ,lK]
+abbrev o3:=[63,l9,lK]
+abbrev o4:=[63,rX,nv,mm]
+abbrev o5:=[63,rX,nv,mm,mu]
+abbrev oE:=[l9,lZ]
+abbrev oF:=[lU,mx,l9,lZ]
+abbrev oG:=[lJ,mx,l9,lK]
+abbrev oH:=[63,rX,lJ,mx]
+abbrev oI:=[63,rX,mm,mx]
+abbrev oK:=[lJ,lU]
+abbrev oL:=[nv,mm,lJ]
+abbrev oT:=[rX,mm,lZ]
+abbrev oU:=[nv,lJ,lU,lK]
+abbrev oX:=[63,rX,nv,mu]
+abbrev oY:=[nv,mV,mm]
+abbrev oa:=[lJ,lU,lZ]
+abbrev oc:=[63,nv,mV,mm,mu,lJ,mx,l9,lZ,lK]
+abbrev od:=[63,nv,mV,mm,mu,lJ,mx,l9,lU,lZ]
+abbrev oe:=[lJ,l9,lU]
+abbrev og:=[lJ,mx,l9]
+abbrev oi:=[63,mx,l9,lU,lZ]
+abbrev oj:=[63,rX,nv,mm,mu,lJ,mx,l9,lZ,lK]
+abbrev ol:=[63,rX,nv,mm,mu,mx,l9,lU,lZ,lK]
+abbrev om:=[63,rX,nv,mm,mu,lJ,mx,l9,lU,lZ]
+abbrev on:=[63,rX,nv,mm,mu,lJ,mx,l9,lU,lK]
+abbrev oo:=[rX,nv,mm,lZ,lK]
+abbrev ox:=[rX,mm]
+abbrev pN:=[lZ,lK]
+abbrev pO:=[rX,nv,mu]
+abbrev pP:=[mx,lZ,lK]
+abbrev pR:=[lK,lU]
+abbrev pS:=[lJ,l9,lK]
+abbrev pT:=[rX,nv,mV,mu]
+abbrev q0:=[rX,mV,lU]
+abbrev q3:=[rX,mu]
+abbrev qC:=[nv,mu]
+abbrev qI:=[63,rX,mV,lU]
+abbrev qL:=[63,rX,lJ]
+abbrev qP:=[mx]
+abbrev qQ:=[mm]
+abbrev qi:=[63,nv,mV,mm]
+abbrev qj:=[nv,lJ,lK]
+abbrev qk:=[mV,mm]
+abbrev rE:=[nv]
+abbrev rH:=[63,nv,mu]
+abbrev rM:=[lJ,l9]
+abbrev rR:=[63,lK]
+abbrev rU:=[63,nv,mV,mm,mu]
+abbrev rY:=[mV,lU]
+abbrev rr:=[lZ,lJ,lU,lK]
+abbrev rt:=[63,mV,mm]
+abbrev ru:=[mu,lU]
+abbrev rx:=[l9,lJ,lU,lK]
+abbrev ry:=[lZ,lJ]
+abbrev sS:=[nv,lJ]
+abbrev sT:=[l9,mx,lZ]
+abbrev sU:=[mm,mu,lU]
+abbrev sV:=[l9,lJ,lZ]
+abbrev sZ:=[63,nv,mm,lJ]
+abbrev t8:=[lZ,mx]
+abbrev t9:=[lK]
+abbrev tf:=[l9]
+abbrev ty:=[63,rX]
+abbrev uG:=[rX]
+abbrev uI:=[63,nv,mm]
+abbrev ua:=[lK,lJ]
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma o7:((((((((((checkNodeS s3 1654784 4202496 255 0 0 4 [])&&(chkTr (unpackSw 0x35941a39b31d45e3dc4dd59951b49a5de55c1c72870411017df89f) sF s3 af a2))&&(a2.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x65d6dd75d38934b3c844a40c30708904c0cb14810a0071ca24c2cb4d75575d77e38638e3) ql sF af b2))&&((((b2.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x6946166d37157576585185942021842412832c51c608610238e31040e44e8207a28a08e0) q5 ql ae bq))&&(bq.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x5594da49c51e5db59d0c704800a08c14910b3cd39285f824) uf q5 af aM)))&&((((aM.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x1c21812c62852442037c27818c6885844803) 587202595 uf af b3))&&(b3.all (fun a=>af.contains a)))&&(checkNodeS nC 570560515 16785440 tY 32 34 7 fQ)))&&((((ao.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x55750558b4d15dd4a324b2041d02dc1a20c504f15b0213d145a3206dd624863) uB q5 ag aM))&&(chkTr (unpackSw 0x41d29d39b21b3dc25c31919945e2de35a1da) ug uB ag dj))&&(dj.all (fun a=>ag.contains a))))&&(((((((chkTr (unpackSw 0x58e71a4141028a028850f5d475a44e1428e02c84ce55048d) rz ug an b4)&&(b4.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x8669e20c51882439210671e28c5988a4412) pU rz an b5))&&(b5.all (fun a=>an.contains a)))&&((((chkTr (unpackSw ti) pU pU aj br)&&(br.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x59871e4061128a428c51469a38208e8202083c4301) qm ug aj b4))&&(chkTr (unpackSw qc) sG qm aj b6)))&&((((b6.all (fun a=>aj.contains a))&&(chkTr (unpackSw 0x2c68c61817812448441c27c2285885203803) 553783329 sG aj b7))&&(b7.all (fun a=>aj.contains a)))&&(checkNodeS vf 8925478912 21609054208 511 0 0 4 [])))&&((((chkTr (unpackSw rZ) vg vf ai bs)&&(bs.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x85f5532473d96cd0c139b41d35a45e) tA vg ah dk))&&(dk.all (fun a=>ai.contains a)))))&&(((((((chkTr (unpackSw 0x49d01a19b31c79e58510271a2834048864c21d53567d850338a80c5c415675c2ca4508d03e2) 553650273 tA af bs)&&(bs.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x8910b14c0070ca048) pJ nC ao aP))&&(aP.all (fun a=>ao.contains a)))&&((((checkNodeS 805309488 805306384 3104 511 0 0 3 [])&&(checkNodeS Ef 839057554 11296 qX pv 2274 7 fR))&&(ao.all (fun a=>aj.contains a)))&&(checkNodeS oq 571084800 25436160 rV 0 0 6 [])))&&((((chkTr (unpackSw 0x4513d13915d755751775d6dd69d2cb24b20b1450c50858e3863823) qR oq ad a3)&&(a3.all (fun a=>ad.contains a)))&&(chkTr (unpackSw oW) qn qR al bt))&&(bt.all (fun a=>ad.contains a))))&&((((chkTr (unpackSw 0x14310300375b71b61b8e18a17a144f40f30f5d55954952c9289189) rA qn al b8)&&(b8.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x450057e37a365d61d3954583573143d64134d34971cb18b) tj rA al b9))&&(b9.all (fun a=>al.contains a)))))&&(((((((chkTr (unpackSw 0x4985d70061456ca64860c68974b70718b2cb3124517a48e3) qw tj al dl)&&(dl.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x5465015844c55c248324c20728c1cc0de09911c05d15a01b3dd39941a35e45c31b86481f8a47e4) pV qw af bu))&&(bu.all (fun a=>al.contains a)))&&((((chkTr (unpackSw qd) oZ pV af ca)&&(ca.all (fun a=>af.contains a)))&&(checkNodeS mH sH s4 ob o2 0x9658e58a2965962 10 fS))&&(chkTr (unpackSw 0x39251869e1e02a322419f2e1262086) q6 mH aT cb)))&&((((cb.all (fun a=>ao.contains a))&&(chkKill q6 10 14 aT))&&(chkKill mH 10 14 ao))&&(chkTr (unpackSw 0x30a7a219649c61000440b29759d3567e21dc4d064a04438c82421851e6920863dc25c55c4582de) vh tA ai bs)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma uL:X s3 ad 4:=O (G (G (G o7))) J (by decide +kernel)
+lemma yn:X sF af 4:=U _ (H (G (G o7))) (Z (F (G (G o7))) uL)
+lemma w3:X ql af 4:=U _ (I (G (G o7))) (Z (G (H (G o7))) yn)
+lemma ub:X q5 ae 4:=U _ (H (H (G o7))) (Z (F (H (G o7))) w3)
+lemma wi:X uf af 4:=U _ (I (H (G o7))) (Z (G (F (G o7))) ub)
+lemma yo:X 587202595 af 4:=U _ (H (F (G o7))) (Z (F (F (G o7))) wi)
+lemma uc:X nC ao 7:=O (I (F (G o7))) (E (Z (G (I (G o7))) yo) J) (by decide +kernel)
+lemma EK:X uB ag 4:=U _ (H (I (G o7))) (Z (G (F (G o7))) ub)
+lemma A5:X ug ag 4:=U _ (F (I (G o7))) (Z (I (I (G o7))) EK)
+lemma wj:X rz an 4:=U _ (G (G (H o7))) (Z (H (G (H o7))) A5)
+lemma yp:X pU an 4:=U _ (F (G (H o7))) (Z (I (G (H o7))) wj)
+lemma yv:X pU aj 4:=U _ (G (H (H o7))) (Z (H (H (H o7))) yp)
+lemma yq:X qm aj 4:=U _ (F (H (H o7))) (Z (H (G (H o7))) A5)
+lemma yr:X sG aj 4:=U _ (I (H (H o7))) (Z (G (F (H o7))) yq)
+lemma A8:X 553783329 aj 4:=U _ (H (F (H o7))) (Z (F (F (H o7))) yr)
+lemma EL:X vf ai 4:=O (I (F (H o7))) J (by decide +kernel)
+lemma A6:X vg ai 4:=U _ (G (I (H o7))) (Z (H (I (H o7))) EL)
+lemma yu:X tA ah 4:=U _ (F (I (H o7))) (Z (I (I (H o7))) A6)
+lemma EN:X 553650273 af 4:=U _ (G (G (F o7))) (Z (H (G (F o7))) yu)
+lemma wm:X pJ ao 7:=U _ (F (G (F o7))) (Z (I (G (F o7))) uc)
+lemma EM:X 805309488 ao 3:=O (G (H (F o7))) J (by decide +kernel)
+lemma A9:X Ef ao 7:=O (H (H (F o7))) (E (Z (F (H (F o7))) yv) (E EM J)) (by decide +kernel)
+lemma wk:X oq ad 6:=O (I (H (F o7))) J (by decide +kernel)
+lemma wl:X qR ad 6:=U _ (G (F (F o7))) (Z (H (F (F o7))) wk)
+lemma yw:X qn al 6:=U _ (F (F (F o7))) (Z (I (F (F o7))) wl)
+lemma w4:X rA al 6:=U _ (G (I (F o7))) (Z (H (I (F o7))) yw)
+lemma A7:X tj al 6:=U _ (F (I (F o7))) (Z (I (I (F o7))) w4)
+lemma yx:X qw al 6:=U _ (G (G (I o7))) (Z (H (G (I o7))) A7)
+lemma uZ:X pV af 6:=U _ (F (G (I o7))) (Z (I (G (I o7))) yx)
+lemma wn:X oZ af 6:=U _ (G (H (I o7))) (Z (H (H (I o7))) uZ)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma yy:X mH ao 10:=O (F (H (I o7))) (E uc (E (Z (F (H (F o7))) yv) (E (Z (F (H (F o7))) A8) (E (Z (G (I (G o7))) EN) (E wm (E A9 (E (Z (G (I (G o7))) wi) (E (Z (G (I (G o7))) wn) (E (Z (G (I (G o7))) yo) (E (Z (F (H (F o7))) yr) J)))))))))) (by decide +kernel)
+lemma EO:X q6 aT 10:=U _ (I (H (I o7))) (Z (G (F (I o7))) yy)
+lemma Rw:T lA aT 14 [63,rX,nv,mV,mu,lJ,mx,lU,lZ,lK]:=killP (H (F (I o7))) EO
+lemma Rx:T lA ao 14 l6:=killP (F (F (I o7))) yy
+lemma Bb:X vh ai 4:=U _ (I (F (I o7))) (Z (H (G (F o7))) yu)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma o8:((((((((((chkTr (unpackSw 0x41231259849871e61e28c18c1060068a47a4) s5 s3 ad a2)&&(chkTr (unpackSw 0x3cf3913515c64815435054c45827466016c56826437042c61812422041c52838618237e3) 229432 s5 ad cc))&&(cc.all (fun a=>ad.contains a)))&&(checkNodeS qy 8590131224 51539640352 rV pv 2210 7 fT))&&((((aA.all (fun a=>ai.contains a))&&(aA.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x35a7c831c61078a1a200449645e8cc39b80941d88b) oZ qy aE bv))&&(bv.all (fun a=>aA.contains a))))&&((((chkTr (unpackSw 0x40f59571b1c22832051812c62448a1) pV oZ aE bw)&&(bw.all (fun a=>aE.contains a)))&&(chkTr (unpackSw 0x6816066c370574464251349855820d19224f2912d01ce08600439231081f7a4864) tk pV aI dm))&&(dm.all (fun a=>aE.contains a))))&&((((checkNodeS q7 1410334720 21496070144 rV 32 33 6 fU)&&(chkTr (unpackSw 0x201a23234a46211c43454c664321c39d51e3cb54c10628c41759871e8a4458) r3 q7 ap cd))&&(cd.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x8c67818447c2803885) qo r3 al a8)))&&(((((((a8.all (fun a=>ap.contains a))&&(chkTr (unpackSw yj) qp qo al a8))&&(a8.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x35a7a200418a31c49661041d45e39b) ot q7 ai cd))&&((((chkTr (unpackSw 0x54a48750958b4c85cc) vi ot ai ce)&&(ce.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x437cf1c936165b4d50c585124b3e36dd55778d8d2) oN vi ag dn))&&(dn.all (fun a=>ai.contains a))))&&((((chkTr (unpackSw vj) pW oN ag cf)&&(cf.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x58b70c40910888a2875076983870948162135cc44c15a8dc2d94c83487c41c154a3ca25f307) ou pW ak dp))&&(dp.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x2041c22432c528618109004e0cf15111200d8107ce84f8d189278d5165d769c75d) uC ou al aQ)&&(aQ.all (fun a=>ak.contains a)))&&(chkTr (unpackSw r4) tZ uC al cg))&&(cg.all (fun a=>al.contains a)))))&&(((((((checkNodeS vk 1048592 21479030788 255 0 0 4 [])&&(chkTr (unpackSw 0x55b51e59c4dd5da49924920c28c1cc0c30861060463cf3924123526e16a472266376061f8608238a47e4) qS vk af ch))&&(ch.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x6c660168364270574455824c8643d2) qS qS al a9))&&((((a9.all (fun a=>af.contains a))&&(checkNodeS 51130368 34082816 17047552 511 0 0 4 []))&&(chkTr (unpackSw oW) Eg 51130368 al dq))&&(dq.all (fun a=>ad.contains a))))&&((((chkTr (unpackSw 0x1641240de05201808c76272265061668a8e37d179780b4574183d634d3133874d35082cb1c7) vl Eg aj dr)&&(dr.all (fun a=>al.contains a)))&&(chkTr (unpackSw ov) tm vl aj ds))&&(ds.all (fun a=>aj.contains a))))&&((((checkNodeS vm 9663676736 4294967808 255 0 0 4 [])&&(chkTr (unpackSw 0x8552533d76d40d878f49718d31160e01220f3a36a00a429170810c1ce05e2d2) yk vm ae dt))&&(dt.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x51b4da4995de59d55c8037c27818c688584438934830744c40b3ca2031c21812c6285244) t0 yk af du))))&&(((((((du.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x6d060e69164d70f7520d601409705311515825018d20f1ce2912d285078e8117cd88f8d2) rB t0 ad bx))&&(bx.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x36441239831e44c3c64e258651649c5ca54465f71e69c7476c11e02a422219f2e024206312008601f1640e07e18e2) tB rB aj bz))&&((((bz.all (fun a=>ad.contains a))&&(chkTr (unpackSw ov) 167977 tB aj bA))&&(bA.all (fun a=>aj.contains a)))&&(checkNodeS my sI sJ lV oJ 0x9659658e38e2 10 fV)))&&((((aI.all (fun a=>al.contains a))&&(aI.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x3434013823054443c64d55935d666171f6a06237626e41e02a322119f2e42627e189f8e2) nJ my aA bB))&&(bB.all (fun a=>aI.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Ba:X s5 ad 4:=U _ (G (G (G o8))) (Z (F (G (G o7))) uL)
+lemma Bc:X 229432 ad 4:=U _ (H (G (G o8))) (Z (F (G (G o8))) Ba)
+lemma yz:X qy aA 7:=O (I (G (G o8))) (E (Z (G (H (G o8))) Bb) (E (Z (H (H (G o8))) Bc) J)) (by decide +kernel)
+lemma w5:X oZ aE 7:=U _ (F (H (G o8))) (Z (I (H (G o8))) yz)
+lemma yA:X pV aE 7:=U _ (G (F (G o8))) (Z (H (F (G o8))) w5)
+lemma Bh:X tk aI 7:=U _ (F (F (G o8))) (Z (I (F (G o8))) yA)
+lemma Bd:X q7 ah 6:=O (G (I (G o8))) (E yu J) (by decide +kernel)
+lemma w6:X r3 ap 6:=U _ (H (I (G o8))) (Z (F (I (G o8))) Bd)
+lemma w7:X qo al 6:=U _ (I (I (G o8))) (Z (G (G (H o8))) w6)
+lemma w8:X qp al 6:=U _ (H (G (H o8))) (Z (F (G (H o8))) w7)
+lemma wo:X ot ai 6:=U _ (I (G (H o8))) (Z (F (I (G o8))) Bd)
+lemma Be:X vi ai 6:=U _ (G (H (H o8))) (Z (H (H (H o8))) wo)
+lemma u0:X oN ag 6:=U _ (F (H (H o8))) (Z (I (H (H o8))) Be)
+lemma Bf:X pW ag 6:=U _ (G (F (H o8))) (Z (H (F (H o8))) u0)
+lemma u2:X ou ak 6:=U _ (F (F (H o8))) (Z (I (F (H o8))) Bf)
+lemma Bg:X uC al 6:=U _ (G (I (H o8))) (Z (H (I (H o8))) u2)
+lemma Bi:X tZ al 6:=U _ (F (I (H o8))) (Z (I (I (H o8))) Bg)
+lemma EP:X vk ae 4:=O (G (G (F o8))) J (by decide +kernel)
+lemma u3:X qS af 4:=U _ (H (G (F o8))) (Z (F (G (F o8))) EP)
+lemma Bj:X qS al 4:=U _ (I (G (F o8))) (Z (G (H (F o8))) u3)
+lemma EQ:X 51130368 ad 4:=O (H (H (F o8))) J (by decide +kernel)
+lemma ER:X Eg al 4:=U _ (F (H (F o8))) (Z (I (H (F o8))) EQ)
+lemma yB:X vl aj 4:=U _ (G (F (F o8))) (Z (H (F (F o8))) ER)
+lemma Bk:X tm aj 4:=U _ (F (F (F o8))) (Z (I (F (F o8))) yB)
+lemma ES:X vm ai 4:=O (G (I (F o8))) J (by decide +kernel)
+lemma ET:X yk ae 4:=U _ (H (I (F o8))) (Z (F (I (F o8))) ES)
+lemma wp:X t0 af 4:=U _ (I (I (F o8))) (Z (G (G (I o8))) ET)
+lemma yC:X rB ad 4:=U _ (H (G (I o8))) (Z (F (G (I o8))) wp)
+lemma yD:X tB aj 4:=U _ (I (G (I o8))) (Z (G (H (I o8))) yC)
+lemma Bl:X 167977 aj 4:=U _ (H (H (I o8))) (Z (F (H (I o8))) yD)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma w9:X my aI 10:=O (I (H (I o8))) (E Bh (E (Z (G (F (I o8))) w7) (E (Z (G (F (I o8))) w8) (E (Z (G (F (I o8))) Bi) (E (Z (H (F (I o8))) A8) (E (Z (G (F (I o8))) Bj) (E (Z (H (F (I o8))) Bk) (E (Z (H (F (I o8))) Bl) J)))))))) (by decide +kernel)
+lemma Bm:X nJ aA 10:=U _ (F (F (I o8))) (Z (I (F (I o8))) w9)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma o6:((((((((((chkTr (unpackSw 0x417527116d064d60e68f7df5cc58b54a4c7488509) m8 nJ aH dv)&&(dv.all (fun a=>aA.contains a)))&&(chkKill m8 10 14 aH))&&(chkTr (unpackSw w1) q8 nC ao aP))&&((((chkTr (unpackSw rC) q9 q8 aB ci)&&(ci.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x68f60e6d071275164d49459818828c0021067a08a4) pK pJ aB bC))&&(bC.all (fun a=>ao.contains a))))&&((((chkTr (unpackSw 0x54a4875094c858b5cc) Eh qS af a9)&&(chkTr (unpackSw 0xa10600e216412301f5214e05625e45a349f) 43620764160 Eh af dw))&&(dw.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x6cc6066986647120c709305f10d54a48750a4e25905cc2491e128f86188e3cf) Ei qS aj a9)))&&((((checkNodeS pX 10200547392 34510735872 rV qM 141474 7 fW)&&(chkTr (unpackSw rC) oN pX aB bD))&&(bD.all (fun a=>ao.contains a)))&&(chkTr (unpackSw 0x7c27818c6885844803) o0 pX ao bD)))&&(((((((chkTr (unpackSw 0x4e6604c81504447628dc5ca2d600f30362179b48919510441071c8a259628a0d06e254a) ot o0 aN cj)&&(cj.all (fun a=>ao.contains a)))&&(checkNodeS lT qq pY lB 32 33 9 dx))&&(chkTr (unpackSw 0x1240d205e01808c7206ce61468885179780b31638a507) qn qn aj b8))&&((((checkNodeS Ej 571080714 144744480 lA nj 8796387 8 fX)&&(chkTr (unpackSw 0x16104f01b0d51097d279e85888c64d6d37073954583503133d640a5095cc4ca48755758b1cb) r5 Ej a7 dy))&&(dy.all (fun a=>ao.contains a)))&&(checkNodeS lT qq pY lB 32 32 9 fY)))&&((((chkTr (unpackSw 0x15c11d0de05a01b0998e27a145030f5ca58b54c4c8489507) o0 qp af dz)&&(dz.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x68f6516d075270d60e34d40d0451012151d72562d82931944d35937e389f) rD o0 ad dA))&&(dA.all (fun a=>af.contains a))))&&((((chkTr (unpackSw vn) uD rD ad ck)&&(ck.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x3103cf5cc48a5495074c858b74c6096c768a64870b0040c37a2861) 145600 s5 ad cc))&&(checkNodeS uE 135371 43552 ow pv 2208 7 fZ))))&&(((((((chkTr (unpackSw 0x3434053813024443c64c15855024835c654464970b68760874a6cc1c22852031812c42460410811447e181f8e2) sK uE al cl)&&(cl.all (fun a=>ad.contains a)))&&(checkNodeS oN 10737483904 17179911680 rV 0 0 5 []))&&(chkTr (unpackSw 0x1d41932972562d8215) pW oN INP_ALL bE))&&((((chkTr (unpackSw 0x8447c259841288612428c71e4983127a400618c61e8c6803) rD pW INP_ALL f0)&&(chkTr (unpackSw 0x4135964d7df4c71d345e5cc41d58b3dc54a39b509) o0 rD INP_ALL dB))&&(chkTr (unpackSw 0x45030f5d64957446036c66816427052ca1898e27a1) sL o0 INP_ALL f1))&&(chkTr (unpackSw 0x61c0042152972d81962531d43107a2) qo sL INP_ALL f2)))&&((((chkTr (unpackSw 0x31049661c18a0047a2) qp qo INP_ALL bF)&&(chkTr (unpackSw vo) tZ qp INP_ALL f3))&&(checkNodeS pZ 2149203968 38663102464 rV 0 0 5 []))&&(chkTr (unpackSw 0x51f4e04a15e35a456269975d38d4512072cb081145) tC pZ INP_ALL dC)))&&((((chkTr (unpackSw 0x31f78742288a29059671c1043617c91cf4d565b04338a81022251669c0843e284a4648cc) tD tC INP_ALL dD)&&(chkTr (unpackSw 0x8c68038447818857c25de51b55c49959d4da) qT tD INP_ALL dE))&&(chkTr (unpackSw 0x6956136d6717758654) qw qT INP_ALL dF))&&(chkTr (unpackSw 0x55050f5914d25cd48e1cc2c704614134d44d65e7597e48df) 58254 qw INP_ALL c6))))&&(((((((chkTr (unpackSw r4) 3727374 58254 INP_ALL dG)&&(chkTr (unpackSw 0x78788b7c880984a8cc) uF tC INP_ALL dD))&&(chkTr (unpackSw 0x29921b2de1da19d25c40d59310189f) qR uF INP_ALL f4))&&(chkTr (unpackSw 0x3124c858b50948c5c754a6427056836067416c47a4) 208050 qR INP_ALL f5))&&((((chkTr (unpackSw 0x1d410140d29358771989f2d8256215) tX 208050 INP_ALL f6)&&(chkTr (unpackSw yl) t1 tX INP_ALL dH))&&(chkTr (unpackSw s6) 10117158 t1 INP_ALL f7))&&(checkNodeS qY 1720330 10526756 lA nj 8788065 7 f8)))&&((((chkTr (unpackSw 0x41239231259851849871e69e61e28c20c18c1060860068a48247a4) qm rB ad bz)&&(chkTr (unpackSw 0x44830c3c738a34b4095cb48854c5074c958a75a61a6da69a65d2c918b2481420020c20820458e07a08608207e3) sM qm ak bG))&&(bG.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x2832052c61c218124471b40f5855035c64c24815441038a1) rz sM al cm)))&&((((cm.all (fun a=>ak.contains a))&&true)&&true)&&true)))=true:=by decide +kernel
+lemma EU:X m8 aH 10:=U _ (G (G (G o6))) (Z (H (G (G o6))) Bm)
+lemma Ry:T lA aH 14 [63,rX,nv,mV,mu,lJ,mx,l9,lZ,lK]:=killP (F (G (G o6))) EU
+lemma Bn:X q8 ao 7:=U _ (I (G (G o6))) (Z (I (G (F o7))) uc)
+lemma Fb:X q9 aB 7:=U _ (G (H (G o6))) (Z (H (H (G o6))) Bn)
+lemma Fc:X pK aB 7:=U _ (F (H (G o6))) (Z (I (H (G o6))) wm)
+lemma Bo:X Eh af 4:=U _ (G (F (G o6))) (Z (G (H (F o8))) u3)
+lemma Bp:X 43620764160 af 4:=U _ (H (F (G o6))) (Z (F (F (G o6))) Bo)
+lemma Bq:X Ei aj 4:=U _ (I (F (G o6))) (Z (G (H (F o8))) u3)
+lemma xc:X pX ao 7:=O (G (I (G o6))) (E (Z (G (I (G o7))) Bp) (E (Z (F (H (F o7))) yB) (E (Z (F (H (F o7))) Bq) J))) (by decide +kernel)
+lemma BE:X oN aB 7:=U _ (H (I (G o6))) (Z (F (I (G o6))) xc)
+lemma wq:X o0 ao 7:=U _ (I (I (G o6))) (Z (F (I (G o6))) xc)
+lemma Br:X ot aN 7:=U _ (G (G (H o6))) (Z (H (G (H o6))) wq)
+lemma E8:T lT aN 9 []:=N (F (G (H o6))) (E Br J) (by decide +kernel)
+lemma EV:X qn aj 6:=U _ (I (G (H o6))) (Z (H (I (F o7))) yw)
+lemma EW:X Ej ao 8:=O (G (H (H o6))) (E (Z (F (H (F o7))) yv) (E (Z (G (I (G o7))) u3) (E (Z (F (H (F o7))) yq) (E (Z (F (H (F o7))) EV) J)))) (by decide +kernel)
+lemma EX:X r5 a7 8:=U _ (H (H (H o6))) (Z (F (H (H o6))) EW)
+lemma E6:T lT a7 9 mn:=N (I (H (H o6))) (E EX J) (by decide +kernel)
+lemma wr:X o0 af 6:=U _ (G (F (H o6))) (Z (H (F (H o6))) w8)
+lemma xd:X rD ad 6:=U _ (F (F (H o6))) (Z (I (F (H o6))) wr)
+lemma Bs:X uD ad 6:=U _ (G (I (H o6))) (Z (H (I (H o6))) xd)
+lemma Bt:X 145600 ad 4:=U _ (F (I (H o6))) (Z (F (G (G o8))) Ba)
+lemma yE:X uE ad 7:=O (I (I (H o6))) (E Bs (E Bt J)) (by decide +kernel)
+lemma EY:X sK al 7:=U _ (G (G (F o6))) (Z (H (G (F o6))) yE)
+lemma yF:X oN INP_ALL 5:=O (F (G (F o6))) J (by decide +kernel)
+lemma Bu:X pW INP_ALL 5:=U _ (I (G (F o6))) (Y 1702 yF)
+lemma xe:X rD INP_ALL 5:=U _ (G (H (F o6))) (Y 1708 Bu)
+lemma wt:X o0 INP_ALL 5:=U _ (H (H (F o6))) (Y 2701 xe)
+lemma yG:X sL INP_ALL 5:=U _ (F (H (F o6))) (Y 2643 wt)
+lemma ut:X qo INP_ALL 5:=U _ (I (H (F o6))) (Y 2835 yG)
+lemma uu:X qp INP_ALL 5:=U _ (G (F (F o6))) (Y 2393 ut)
+lemma u4:X tZ INP_ALL 5:=U _ (H (F (F o6))) (Y 2841 uu)
+lemma Bv:X pZ INP_ALL 5:=O (F (F (F o6))) J (by decide +kernel)
+lemma yH:X tC INP_ALL 5:=U _ (I (F (F o6))) (Y 2476 Bv)
+lemma yI:X tD INP_ALL 5:=U _ (G (I (F o6))) (Y 1260 yH)
+lemma yJ:X qT INP_ALL 5:=U _ (H (I (F o6))) (Y 874 yI)
+lemma xf:X qw INP_ALL 5:=U _ (F (I (F o6))) (Y 851 yJ)
+lemma yK:X 58254 INP_ALL 5:=U _ (I (I (F o6))) (Y 843 xf)
+lemma yO:X 3727374 INP_ALL 5:=U _ (G (G (I o6))) (Y 903 yK)
+lemma wu:X uF INP_ALL 5:=U _ (H (G (I o6))) (Y 1260 yH)
+lemma yL:X qR INP_ALL 5:=U _ (F (G (I o6))) (Y 1230 wu)
+lemma yM:X 208050 INP_ALL 5:=U _ (I (G (I o6))) (Y 1244 yL)
+lemma uv:X tX INP_ALL 5:=U _ (G (H (I o6))) (Y 3207 yM)
+lemma yN:X t1 INP_ALL 5:=U _ (H (H (I o6))) (Y 2253 uv)
+lemma Bw:X 10117158 INP_ALL 5:=U _ (F (H (I o6))) (Y 3213 yN)
+lemma wv:X qY INP_ALL 7:=O (I (H (I o6))) (E u4 (E xe (E yO (E Bw J)))) (by decide +kernel)
+lemma yP:X qm ad 4:=U _ (G (F (I o6))) (Z (G (H (I o8))) yC)
+lemma Bx:X sM ak 4:=U _ (H (F (I o6))) (Z (F (F (I o6))) yP)
+lemma By:X rz al 4:=U _ (I (F (I o6))) (Z (G (I (I o6))) Bx)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma o9:((((((((((chkTr (unpackSw w2) pU rz al dI)&&(dI.all (fun a=>al.contains a)))&&(checkNodeS qr 639254538 144744484 lB ms 2513118308514 9 f9))&&(chkTr (unpackSw 0x55750558b4d15e349d2512022881ce2e019a0c510204f16101b3ce46231c6dd71a75f8638a0) lT qr ar cn))&&((((cn.all (fun a=>al.contains a))&&(aV.all (fun a=>ar.contains a)))&&(chkTr (unpackSw 0x35c42239031644a3c44dd5a35224a35cb54572069c6207486c21c22a12041a22c424306011f09f0231620e38a481f) qz rB ai bz))&&(chkTr (unpackSw 0x54a25c10358929b71540f8a14c81da51b21b5cc2de487199) 15036055552 qz ai bH)))&&((((bH.all (fun a=>ai.contains a))&&(checkNodeS oO 10739073024 21481168896 lA qM 141537 8 ga))&&(aw.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x69a0823a020880e51431f6dd0c53e324b851557464) oO oO aq co)))&&((((co.all (fun a=>aw.contains a))&&(chkTr (unpackSw 0x5dd48b4c55115638dc78a7c481060c6466921c120d343) nK oO aq cp))&&(cp.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x3843014053c344634252249f5a35615e44e020a69c) nK nK ax bd)))&&(((((((bd.all (fun a=>aq.contains a))&&(checkNodeS lT qq pY lB 32 32 9 cq))&&(chkTr (unpackSw 0x25020f2911ce2d218d0e20a112306016401f6e26a172366076461f) tE qw ap bu))&&(chkTr (unpackSw vp) px ou ae aQ))&&((((chkTr (unpackSw 0x5615225a34e05e449f2490cf09011104e15200d6db) ot px ap aQ)&&(aQ.all (fun a=>ae.contains a)))&&(chkTr (unpackSw s7) ot tZ INP_ALL gb))&&(chkTr (unpackSw 0x54a3dc48731950939b58b41d4c835a5cc45e) ra ot INP_ALL gc)))&&((((chkTr (unpackSw 0x68409c39022280a5166421e060119f7052a37462e4) ou ra INP_ALL dJ)&&(chkTr (unpackSw 0x2d82152561932971d4) px ou INP_ALL dK))&&(checkNodeS lT qq pY lB qM 145570 9 ge))&&(ap.all (fun a=>a==lZ||ax.contains a))))&&((((lR.all (fun r=>[lZ,lJ,l9,lU].contains r))&&(ap.all (fun a=>a==l9||aV.contains a)))&&(oe.all (fun r=>[l9,lJ,lU].contains r)))&&(ap.all (fun a=>a==lJ||a7.contains a)))))&&(((((((ap.all (fun a=>a==lU||aN.contains a))&&(chkTr (unpackSw 0xa116105501b0cf1098247d879e85288c69e6536cd7073984553543133d44084d658a20c1ca) rb lT aj dL))&&(dL.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x45175d8e32cb1455d7) vq rb ag cr))&&((((cr.all (fun a=>aj.contains a))&&(chkTr (unpackSw qe) vr vq ag cr))&&(cr.all (fun a=>ag.contains a)))&&(checkNodeS mt rc rd ma nj 9062692 12 gf)))&&((((aB.all (fun a=>ag.contains a))&&(chkTr (unpackSw 0x71e0a112416301f0e20602212a32e419f2621e05215a45e349f5624e0412) qA tk ax dM))&&(dM.all (fun a=>aI.contains a)))&&(chkTr (unpackSw 0x39b31c41d3d945e35a49621b19929d25c2de1da0047a261c) py nK aq bd)))&&((((chkTr (unpackSw 0x5a1d44e009c68421652280a39011d2975a315e2d85e400461c1a248a7963100dc) p0 py ax bI)&&(bI.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x3843014053c344634252249f5a35615e44e022119f2a32622e41e082269c) re nK ax bd))&&(chkTr (unpackSw 0x2611e019f2e42222a33cf5556c3642601746684705) ra ou ap aQ))))&&(((((((chkTr (unpackSw 0x4543183d63953534175d349474860c6ca68964770b2c71881420028e07a0) 798912 qm ae bG)&&(chkTr (unpackSw 0x2972152d81d4193256) rB sM ae cm))&&(checkNodeS qs 302584000 21242880 ow qM 137378 7 gg))&&(chkTr (unpackSw 0x38d4e05a351f4a15e45626427056816037466c41e02a322119f2e426281f) p3 qs ap a4))&&((((a4.all (fun a=>ae.contains a))&&(chkTr (unpackSw rT) oP p3 ap cs))&&(cs.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x623506447dc4d61ca1634517458dd5d72cb01c31062278449618a11d7230a16a1) rf pU ai br)))&&((((chkTr (unpackSw 0x3dc31939b41d35a45e) pA rf ai dN)&&(dN.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x24b5570d185d6e33c528759310d89971f40100d79904e7da1528de08f81b) r6 pA ag a5))&&(a5.all (fun a=>ai.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Bz:X pU al 4:=U _ (G (G (G o9))) (Z (H (G (G o9))) By)
+lemma BA:X qr al 9:=O (F (G (G o9))) (E Bi (E yw (E w4 (E EY (E (Y 4094 wv) (E Bz (E By J))))))) (by decide +kernel)
+lemma xg:X lT ar 9:=U _ (I (G (G o9))) (Z (G (H (G o9))) BA)
+lemma E4:T lT aV 9 oK:=rootFree_of_subRefuteFrom _ (Z (H (H (G o9))) xg)
+lemma xh:X qz ai 4:=U _ (F (H (G o9))) (Z (G (H (I o8))) yC)
+lemma EZ:X 15036055552 ai 4:=U _ (I (H (G o9))) (Z (G (F (G o9))) xh)
+lemma yQ:X oO aw 8:=O (H (F (G o9))) (E (Z (F (F (G o9))) wo) (E (Z (F (F (G o9))) EZ) (E (Y 3575 Bu) J))) (by decide +kernel)
+lemma yR:X oO aq 8:=U _ (I (F (G o9))) (Z (G (I (G o9))) yQ)
+lemma u5:X nK aq 8:=U _ (H (I (G o9))) (Z (F (I (G o9))) yR)
+lemma E0:X nK ax 8:=U _ (I (I (G o9))) (Z (G (G (H o9))) u5)
+lemma E2:T lT ax 9 oe:=N (H (G (H o9))) (E E0 J) (by decide +kernel)
+lemma E1:X tE ap 6:=U _ (F (G (H o9))) (Z (I (G (I o7))) yx)
+lemma uM:X px ae 6:=U _ (I (G (H o9))) (Z (H (I (H o8))) u2)
+lemma yU:X ot ap 6:=U _ (G (H (H o9))) (Z (H (H (H o9))) uM)
+lemma yS:X ot INP_ALL 5:=U _ (F (H (H o9))) (Y 2829 u4)
+lemma xi:X ra INP_ALL 5:=U _ (I (H (H o9))) (Y 1836 yS)
+lemma yT:X ou INP_ALL 5:=U _ (G (F (H o9))) (Y 1842 xi)
+lemma BB:X px INP_ALL 5:=U _ (H (F (H o9))) (Y 1827 yT)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma E3:T lT ap 9 lR:=N (F (F (H o9))) (E E1 (E yU (E (Y 4063 BB) J))) (by decide +kernel)
+lemma E5:T lT ap 9 oe:=B lZ (I (F (H o9))) E2 (rootFree_reqMono (G (I (H o9))) E3)
+lemma E7:T lT ap 9 oK:=B l9 (H (I (H o9))) E4 (rootFree_reqMono (F (I (H o9))) E5)
+lemma E9:T lT ap 9 mn:=B lJ (I (I (H o9))) E6 E7
+lemma Fa:T lT ap 9 []:=B lU (G (G (F o9))) E8 E9
+lemma yV:X lT ap 9:=subRefuteFrom_of_rootFree Fa
+lemma BC:X rb aj 9:=U _ (H (G (F o9))) (Z (F (G (F o9))) yV)
+lemma BD:X vq ag 9:=U _ (I (G (F o9))) (Z (G (H (F o9))) BC)
+lemma ww:X vr ag 9:=U _ (H (H (F o9))) (Z (F (H (F o9))) BD)
+lemma HC:T mt aB 12 []:=N (I (H (F o9))) (E Fb (E Fc (E BE (E (Z (G (F (F o9))) ww) J)))) (by decide +kernel)
+lemma Fe:X qA ax 7:=U _ (H (F (F o9))) (Z (F (F (F o9))) Bh)
+lemma uN:X py aq 8:=U _ (I (F (F o9))) (Z (G (G (H o9))) u5)
+lemma Ff:X p0 ax 8:=U _ (G (I (F o9))) (Z (H (I (F o9))) uN)
+lemma Fg:X re ax 8:=U _ (F (I (F o9))) (Z (G (G (H o9))) u5)
+lemma Fh:X ra ap 6:=U _ (I (I (F o9))) (Z (H (I (H o8))) u2)
+lemma BF:X 798912 ae 4:=U _ (G (G (I o9))) (Z (F (F (I o6))) yP)
+lemma xj:X rB ae 4:=U _ (H (G (I o9))) (Z (G (I (I o6))) Bx)
+lemma uO:X qs ae 7:=O (F (G (I o9))) (E BF (E xj (E (Y 4087 yL) J))) (by decide +kernel)
+lemma yW:X p3 ap 7:=U _ (I (G (I o9))) (Z (G (H (I o9))) uO)
+lemma BG:X oP ap 7:=U _ (H (H (I o9))) (Z (F (H (I o9))) yW)
+lemma Fd:X rf ai 4:=U _ (I (H (I o9))) (Z (H (H (H o7))) yp)
+lemma u6:X pA ai 4:=U _ (G (F (I o9))) (Z (H (F (I o9))) Fd)
+lemma BH:X r6 ag 4:=U _ (F (F (I o9))) (Z (I (F (I o9))) u6)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pa:((((((((((checkNodeS 31625172829 9999307097 21625865732 lx lK 41398970531 11 gh)&&(ax.all (fun a=>ap.contains a)))&&(ax.all (fun a=>ag.contains a)))&&(checkNodeS mt rc rd ma 32 32 12 gi))&&((((chkTr (unpackSw 0x6816036c47067456425034815445855c64c220728c08110638d41281f8a4) uh pJ aJ bC)&&(chkTr (unpackSw 0x6876d370175f64d50a5845e24d02832e11cf1630513a131f3e24234643648e0) pB pV ah ca))&&(chkTr (unpackSw 0x1847a261c00a4963102838a171b10959540f1ca7e265c0444d63502c48e275c14a5d6450) n3 pB ai ct))&&(ct.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x8620c69e518392824) pC n3 ai bf)&&(bf.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x24b5570dd8516e33c528859411a88e72040201978d60d1cc4d805e7d266434609b80f68f) p4 pC ag a6))&&(a6.all (fun a=>ai.contains a))))&&((((chkTr (unpackSw 0x71168f7524d364d3590417df1c76d0) qA p4 ag cu)&&(cu.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x2cb75d8e31455d74511cb65d7e30454d7351) r7 tB ag bA))&&(chkTr (unpackSw 0x8600c23ce5542486da8e014244e5d42c875a) 20401172480 r7 ag bA)))&&(((((((bA.all (fun a=>ag.contains a))&&(chkTr (unpackSw 0xc524b6e35573d185d66010128771f59340d89961f6a1764) 20719861760 qz ag bH))&&(chkTr (unpackSw 0x5e32d775d4518cb14550b22369d3918170854e01e049f19f562262) 19629416448 qm ag b6))&&(checkNodeS r8 12113219584 17330905088 ow ms 2443359172705 8 gj))&&((((chkTr (unpackSw 0x59571b40f1218832891640600e201f) p5 r8 ar bg)&&(bg.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x69108e38d20d81051265d05d3591d17dc4de60b01130778a48c6d70de3cc25285655870589e5868d8) qs p5 ad cv))&&(cv.all (fun a=>ar.contains a))))&&((((checkNodeS qU 370757632 21241856 qX 32 32 7 dO)&&(chkTr (unpackSw qf) s8 qU ad cw))&&(cw.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x40d59371928710189f) s9 s3 ad a2)))&&((((chkTr (unpackSw ta) 91520 s9 ad bJ)&&(bJ.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x40d4da59951b49d5de55c28710189f) sF s3 ad a2))&&(checkNodeS Ek 370758080 21242880 ob ms 2513169422432 9 gk))))&&(((((((chkTr (unpackSw 0x36341d38531d4573cb4e259c50448b5d654a6607206826237626c81df2a32011a02e32600611210211440e17e48a2) 29444124699 Ek ag dP)&&(dP.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x436491d54db7cf36169521570b2978911417472d35d98cd45f00460a19649c790322850) r9 oq aF bK))&&(bK.all (fun a=>ao.contains a)))&&((((chkTr (unpackSw 0x5c72d375f4598cd14151320768d39f8190814c866036058a29672241c8901044876d03e2) vs Ei ah dQ)&&(dQ.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x3107a218a49661c0043507e21ca4d665c044) vt vs ai cx))&&(cx.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x84755925f3d36cd0c178949b1a131560f00380b51d22339769108559d41d7c84da35a8cc5de45e) 419432000 vt ah cx)&&(cx.all (fun a=>ai.contains a)))&&(checkNodeS qB 9999221056 21625832960 lA qM 137441 8 gl))&&(aF.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x6e160365570974f0df05310714d5605885ce2632d18d0) p0 qB aJ bL)&&(bL.all (fun a=>aF.contains a)))&&(checkNodeS vu 11106517402 21609055748 mo 32 32 9 gm))&&(chkTr (unpackSw 0x7525d218860e7a000249a3146d05506544ce71159168f50f) 31138633565 vu aJ dR))))&&(((((((dR.all (fun a=>aJ.contains a))&&(checkNodeS mt rc rd ma nj 9054372 12 gn))&&(aJ.all (fun a=>ag.contains a)))&&(chkTr (unpackSw vj) qD oO aK cp))&&((((chkTr (unpackSw vn) re nK aK bd)&&(chkTr (unpackSw 0x1d42152972d800461c19648a7a2310) p0 py aK bI))&&(chkTr (unpackSw 0x4f34365b7e14d51c914344f75b8e15d52c908f0d000d111) rF nC au aP))&&(chkTr (unpackSw 0x5172442052831c22c618139169d823) pK rF au bM)))&&((((bM.all (fun a=>au.contains a))&&(chkTr (unpackSw 0xdc25c05a1da11b28370959540f8a100919b60349530f7a115e2de) uh pK aU dS))&&(dS.all (fun a=>au.contains a)))&&(checkNodeS lY tn t4 qZ 32 33 9 dT)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Fi:X 31625172829 ax 11:=O (G (G (G pa))) (E Fe (E Ff (E Fg (E (Z (H (G (G pa))) Fh) (E (Z (H (G (G pa))) BG) (E (Z (F (G (G pa))) BH) J)))))) (by decide +kernel)
+lemma HA:T mt ax 12 rE:=N (I (G (G pa))) (E Fi J) (by decide +kernel)
+lemma Fu:X uh aJ 7:=U _ (G (H (G pa))) (Z (I (H (G o6))) wm)
+lemma yX:X pB ah 6:=U _ (H (H (G pa))) (Z (H (H (I o7))) uZ)
+lemma u7:X n3 ai 6:=U _ (F (H (G pa))) (Z (I (H (G pa))) yX)
+lemma wx:X pC ai 6:=U _ (G (F (G pa))) (Z (H (F (G pa))) u7)
+lemma yY:X p4 ag 6:=U _ (F (F (G pa))) (Z (I (F (G pa))) wx)
+lemma Fj:X qA ag 6:=U _ (G (I (G pa))) (Z (H (I (G pa))) yY)
+lemma yZ:X r7 ag 4:=U _ (F (I (G pa))) (Z (F (H (I o8))) yD)
+lemma y0:X 20401172480 ag 4:=U _ (I (I (G pa))) (Z (G (G (H pa))) yZ)
+lemma BI:X 20719861760 ag 4:=U _ (H (G (H pa))) (Z (G (F (G o9))) xh)
+lemma Fk:X 19629416448 ag 4:=U _ (F (G (H pa))) (Z (G (F (H o7))) yq)
+lemma y1:X r8 ag 8:=O (I (G (H pa))) (E Fj (E yY (E BH (E yZ (E y0 (E BI (E Fk J))))))) (by decide +kernel)
+lemma u8:X p5 ar 8:=U _ (G (H (H pa))) (Z (H (H (H pa))) y1)
+lemma BJ:X qs ad 8:=U _ (F (H (H pa))) (Z (I (H (H pa))) u8)
+lemma y2:X qU ad 7:=O (G (F (H pa))) (E wl J) (by decide +kernel)
+lemma BK:X s8 ad 7:=U _ (H (F (H pa))) (Z (F (F (H pa))) y2)
+lemma xk:X s9 ad 4:=U _ (I (F (H pa))) (Z (F (G (G o7))) uL)
+lemma Fl:X 91520 ad 4:=U _ (G (I (H pa))) (Z (H (I (H pa))) xk)
+lemma Fm:X sF ad 4:=U _ (F (I (H pa))) (Z (F (G (G o7))) uL)
+lemma Fo:X Ek ad 9:=O (I (I (H pa))) (E BJ (E BK (E y2 (E Fl (E Fm (E xk (E uL J))))))) (by decide +kernel)
+lemma y5:X 29444124699 ag 9:=U _ (G (G (F pa))) (Z (H (G (F pa))) Fo)
+lemma y3:X oq ao 6:=O (I (H (F o7))) J (by decide +kernel)
+lemma Fr:X r9 aF 6:=U _ (F (G (F pa))) (Z (I (G (F pa))) y3)
+lemma Fp:X vs ah 4:=U _ (G (H (F pa))) (Z (H (H (F pa))) Bq)
+lemma Fq:X vt ai 4:=U _ (F (H (F pa))) (Z (I (H (F pa))) Fp)
+lemma Fs:X 419432000 ah 4:=U _ (G (F (F pa))) (Z (H (F (F pa))) Fq)
+lemma y4:X qB aF 8:=O (F (F (F pa))) (E Fr (E (Z (I (F (F pa))) Fs) (E (Z (I (F (F pa))) yX) J))) (by decide +kernel)
+lemma Ft:X p0 aJ 8:=U _ (G (I (F pa))) (Z (H (I (F pa))) y4)
+lemma BL:X vu aJ 9:=O (F (I (F pa))) (E Ft J) (by decide +kernel)
+lemma Fv:X 31138633565 aJ 9:=U _ (I (I (F pa))) (Z (G (G (I pa))) BL)
+lemma Hy:T mt aJ 12 qC:=N (H (G (I pa))) (E Fu (E (Z (F (G (I pa))) y5) (E BL (E Fv J)))) (by decide +kernel)
+lemma BS:X qD aK 8:=U _ (I (G (I pa))) (Z (F (I (G o9))) yR)
+lemma FL:X re aK 8:=U _ (G (H (I pa))) (Z (G (G (H o9))) u5)
+lemma FM:X p0 aK 8:=U _ (H (H (I pa))) (Z (H (I (F o9))) uN)
+lemma xl:X rF au 7:=U _ (F (H (I pa))) (Z (I (G (F o7))) uc)
+lemma BM:X pK au 7:=U _ (I (H (I pa))) (Z (G (F (I pa))) xl)
+lemma Fw:X uh aU 7:=U _ (H (F (I pa))) (Z (F (F (I pa))) BM)
+lemma FI:T lY aU 9 []:=N (I (F (I pa))) (E Fw J) (by decide +kernel)
+abbrev y7:List St:=(Rq lY tn gq an nL qZ nq 613566756 9).flatMap (kidsL lY qZ nq 8)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma FD:(Rq lY tn gq an nL qZ nq 613566756 9).all (fun s=>!isGoalW tn s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma FC:(y7.take 31).all (Fn lY tn t4 qZ nq 8)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma FB:(y7.drop 31).all (Fn lY tn t4 qZ nq 8)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pb:((((((((((checkNodeS lY tn t4 qZ 32 33 9 gp)&&(chkTr (unpackSw 0x59d72342312351e6a439809280620c5da76045414e8c22c84d965f35304d7c11c755c6e23e20e248d60d30101f) sW nC aX aP))&&(chkTr (unpackSw 0x2211e02622e429f1a30950540d61581130178157d48568d889779340d719) uh sW bh bN))&&(bN.all (fun a=>aX.contains a)))&&((((chkTr (unpackSw vv) 83906565 t0 af bx)&&(chkTr (unpackSw 0x6826c875472060e3853603cb4574233230c91551210212d62a21a25a44a489f) 90134 83906565 an bM))&&(bM.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x8669e20c518824392) 204850 90134 an dU)))&&((((dU.all (fun a=>an.contains a))&&(chkTr (unpackSw 0x10140d28759371989f) t5 204850 an dV))&&(dV.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x5a15944d7418df5d32c701d3116057a349718b11d0dc09b) ui t5 an bO)))&&((((bO.all (fun a=>an.contains a))&&(chkTr (unpackSw 0x54a4c84875095cc58b6ca64860768974c70b) 910 q5 ak aM))&&(chkTr (unpackSw qN) rg 910 ak aM))&&(aM.all (fun a=>ak.contains a))))&&(((((((chkTr (unpackSw 0x24e1a02d421a28284d8d381988145639c40451e586703) 50344128 rg an bi)&&(bi.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x4808b69d20551782339114c0070ca) sM rz an b5))&&(checkNodeS lY tn t4 qZ nq 613566756 9 gq))&&((((an.all (fun a=>a==63||bh.contains a))&&(an.all (fun a=>a==mm||au.contains a)))&&(ox.all (fun r=>[mm,rX].contains r)))&&(an.all (fun a=>a==rX||aU.contains a))))&&((((chkTr (unpackSw 0x4734b6497cc4ca15f4637615e230560348470f5906d5) lY lY ak cy)&&(cy.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x21d2d11d718526374f6556036e13583063e44825600df) qE ou ag aQ))&&(chkTr (unpackSw 0x1631240e006201f0a17647236e266061f6a18e38604513ce5d75542cb248) rf pU ap dW)))&&((((dW.all (fun a=>al.contains a))&&(chkTr (unpackSw 0x88b7878487ca8098cc0c23ce6da554) 74898 rf ak dX))&&(dX.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x69d5172051812442832c61c2391823) tp ql af bq))))&&(((((((chkTr (unpackSw 0x6877017536cd65f08b1570d10632d524f1e15524e4362) rG tp ah bP)&&(bP.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x19d7a360b00549731121b1da2de25c) rG rG ag bQ))&&(bQ.all (fun a=>ah.contains a)))&&((((checkNodeS mt rc rd ma pL 0x279e59628a38e3 12 gr)&&(aK.all (fun a=>ag.contains a)))&&(aK.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x890480070ca71e10c4122868a4598) pK nC aL aP)))&&((((chkTr (unpackSw sc) q9 q8 aL ci)&&(chkTr (unpackSw sc) qE pX aL bD))&&(chkTr (unpackSw 0x5024da48e5c85a055a68465c61074a7228037c478f8c98838423813504474012051c21812cb283244086044) nK qB aB bL))&&(aW.all (fun a=>ar.contains a))))&&((((chkTr (unpackSw sd) p6 qy aA bv)&&(checkNodeS lT qq pY lB 32 33 9 dY))&&(chkTr (unpackSw 0x2501cd18e2d221128f7df8234d351765969d041085) r7 rg ad bi))&&(chkTr (unpackSw 0x4413043c63823434055d34965147446066c16836427052c61812442021c32851410048df7a2820) AW oq aC bK))))&&(((((((chkTr (unpackSw 0x4965145d600408214418a2082ca71161068e64f74d6d289179280f7ce8d084d38e) tE oq aC bK)&&(chkTr (unpackSw 0x36338531d4573cb4e258b50449c5d654a65f68175c6c71e02a320219f2e22600611440e17e4) vw qU ag cw))&&(chkTr (unpackSw 0x2605640df6e13e328e59210d70f1824866034cc649755) 31138631709 vw ad dZ))&&(dZ.all (fun a=>ag.contains a)))&&((((checkNodeS pM 605179905 25428004 ow 0 0 6 [])&&(chkTr (unpackSw 0x41238d4e05a451f4a15e35626427066816037456c41c22852031812c62440601230a101f1640e28a481f) vx pM ad bF))&&(bF.all (fun a=>ad.contains a)))&&(checkNodeS lT qq pY lB nq 579217572 9 gt)))&&((((aC.all (fun a=>ad.contains a))&&(chkTr (unpackSw se) uH qY INP_ALL gu))&&(chkTr (unpackSw qg) rI uH INP_ALL d0))&&(chkTr (unpackSw 0x16401f0e20a1060123) rh rI INP_ALL gv)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma FG:T lY au 9 uG:=N (G (G (G pb))) (E xl J) (by decide +kernel)
+lemma y6:X sW aX 7:=U _ (H (G (G pb))) (Z (I (G (F o7))) uc)
+lemma Fx:X uh bh 7:=U _ (F (G (G pb))) (Z (I (G (G pb))) y6)
+lemma FE:T lY bh 9 ox:=N (I (F (I pa))) (E Fx J) (by decide +kernel)
+lemma Fy:X 83906565 af 4:=U _ (G (H (G pb))) (Z (F (G (I o8))) wp)
+lemma BN:X 90134 an 4:=U _ (H (H (G pb))) (Z (F (H (G pb))) Fy)
+lemma Fz:X 204850 an 4:=U _ (I (H (G pb))) (Z (G (F (G pb))) BN)
+lemma xm:X t5 an 4:=U _ (H (F (G pb))) (Z (F (F (G pb))) Fz)
+lemma BO:X ui an 4:=U _ (I (F (G pb))) (Z (G (I (G pb))) xm)
+lemma FA:X 910 ak 4:=U _ (H (I (G pb))) (Z (G (F (G o7))) ub)
+lemma xn:X rg ak 4:=U _ (F (I (G pb))) (Z (I (I (G pb))) FA)
+lemma BP:X 50344128 an 4:=U _ (G (G (H pb))) (Z (H (G (H pb))) xn)
+lemma BQ:X sM an 4:=U _ (F (G (H pb))) (Z (I (G (H o7))) wj)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma FF:T lY an 9 nL:=N (I (G (H pb))) (E wj (E BO (E BP (E BQ (E BN J))))) (expandR lY tn t4 qZ nq 6 (Rq lY tn gq an nL qZ nq 613566756 9) FD (all_first y7 (Fn lY tn t4 qZ nq 8) 31 FC FB))
+lemma FH:T lY an 9 ox:=B 63 (G (H (H pb))) FE FF
+lemma FJ:T lY an 9 uG:=B mm (H (H (H pb))) FG (rootFree_reqMono (F (H (H pb))) FH)
+lemma FK:T lY an 9 []:=B rX (I (H (H pb))) FI FJ
+lemma y8:X lY an 9:=subRefuteFrom_of_rootFree FK
+lemma xo:X lY ak 9:=U _ (G (F (H pb))) (Z (H (F (H pb))) y8)
+lemma u9:X qE ag 6:=U _ (F (F (H pb))) (Z (H (I (H o8))) u2)
+lemma BR:X rf ap 4:=U _ (I (F (H pb))) (Z (G (I (H pb))) Bz)
+lemma xp:X 74898 ak 4:=U _ (H (I (H pb))) (Z (F (I (H pb))) BR)
+lemma wy:X tp af 4:=U _ (I (I (H pb))) (Z (F (H (G o7))) w3)
+lemma y9:X rG ah 4:=U _ (G (G (F pb))) (Z (H (G (F pb))) wy)
+lemma FN:X rG ag 4:=U _ (F (G (F pb))) (Z (I (G (F pb))) y9)
+lemma Hw:T mt aK 12 rH:=N (G (H (F pb))) (E BS (E FL (E FM (E (Z (H (H (F pb))) ww) (E (Z (F (H (F pb))) xo) (E (Z (H (H (F pb))) u0) (E (Z (H (H (F pb))) u9) (E (Z (F (H (F pb))) xp) (E (Z (H (H (F pb))) FN) J))))))))) (by decide +kernel)
+lemma Hn:X pK aL 7:=U _ (I (H (F pb))) (Z (I (G (F o7))) uc)
+lemma Ch:X q9 aL 7:=U _ (G (F (F pb))) (Z (H (H (G o6))) Bn)
+lemma Ho:X qE aL 7:=U _ (H (F (F pb))) (Z (F (I (G o6))) xc)
+lemma FO:X nK aB 8:=U _ (F (F (F pb))) (Z (H (I (F pa))) y4)
+lemma FX:T lT aB 9 []:=N (H (G (H o9))) (E FO J) (by decide +kernel)
+lemma FV:T lT aW 9 ni:=rootFree_of_subRefuteFrom _ (Z (I (F (F pb))) xg)
+lemma zd:X p6 aA 7:=U _ (G (I (F pb))) (Z (I (H (G o8))) yz)
+lemma FT:T lT aA 9 oE:=N (H (I (F pb))) (E zd J) (by decide +kernel)
+lemma zf:X r7 ad 4:=U _ (F (I (F pb))) (Z (H (G (H pb))) xn)
+lemma BU:X AW aC 6:=U _ (I (I (F pb))) (Z (I (G (F pa))) y3)
+lemma FP:X tE aC 6:=U _ (G (G (I pb))) (Z (I (G (F pa))) y3)
+lemma BT:X vw ag 7:=U _ (H (G (I pb))) (Z (F (F (H pa))) y2)
+lemma BV:X 31138631709 ad 7:=U _ (F (G (I pb))) (Z (I (G (I pb))) BT)
+lemma ze:X pM ad 6:=O (G (H (I pb))) J (by decide +kernel)
+lemma BW:X vx ad 6:=U _ (H (H (I pb))) (Z (F (H (I pb))) ze)
+lemma FQ:T lT aC 9 n4:=N (I (H (I pb))) (E (Z (G (F (I pb))) zf) (E BU (E FP (E (Z (G (F (I pb))) BV) (E (Z (G (F (I pb))) BW) J))))) (by decide +kernel)
+lemma wz:X uH INP_ALL 7:=U _ (H (F (I pb))) (Y 2957 wv)
+lemma ud:X rI INP_ALL 7:=U _ (F (F (I pb))) (Y 2951 wz)
+lemma va:X rh INP_ALL 7:=U _ (I (F (I pb))) (Y 2899 ud)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pc:((((((((((chkTr (unpackSw ri) sf rh INP_ALL d1)&&(chkTr (unpackSw rZ) nK sf INP_ALL c7))&&(chkTr (unpackSw 0x55050f58e4d15d248d25020f2911ce2d218d10240e71a8a0) 114716 q5 ad aM))&&(checkNodeS lT qq pY lB nj 9586785 9 gw))&&((((ad.all (fun a=>a==lJ||aC.contains a))&&(ad.all (fun a=>a==lU||aA.contains a)))&&(n4.all (fun r=>[lU,l9,lZ].contains r)))&&(ad.all (fun a=>a==l9||aW.contains a))))&&((((ad.all (fun a=>a==lZ||aB.contains a))&&(chkTr (unpackSw 0x35340738145f3d94d658a5044995e255c65c7086827601ca2052e30441617e2) sN lT ah d2))&&(d2.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x48202060e19431a7885a010871a28240e8944c60646521d835e7cc5030a168f2215440e26d0262) rj sN an cz)))&&((((cz.all (fun a=>ah.contains a))&&(chkTr (unpackSw 0x69e08620c518392824) uj tp af bP))&&(chkTr (unpackSw 0x71e59828c1064128a4) uk ql af bq))&&(checkNodeS qV 872415569 16780324 ow ms 2305920219361 8 gx)))&&(((((((chkTr (unpackSw 0x50849a5e058254e68775f7016cd80c88685238a404283) oP qV ah bj)&&(bj.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x6d07111884940027a060e31a75268f) vy oP an d3))&&(d3.all (fun a=>ah.contains a)))&&((((chkTr (unpackSw 0x1d42152972d8193256) p3 vy an d4)&&(d4.all (fun a=>an.contains a)))&&(checkNodeS lM p7 p8 lB 32 32 9 c8))&&(checkNodeS l7 oQ oR lx pv pv 10 gy)))&&((((aR.all (fun a=>an.contains a))&&(checkNodeS lM p7 p8 lB 32 32 9 cq))&&(chkTr (unpackSw 0x6541e008669822451e80c39210171329f59988740d0046161a249c78a3106d6262) px o0 aG cj))&&(checkNodeS lM p7 p8 lB 32 33 9 d5)))&&((((checkNodeS lM p7 p8 lB 32 32 9 d6)&&(chkTr (unpackSw qN) vz uH INP_ALL d0))&&(chkTr (unpackSw 0x2cb8e34515d775d145) qD vz INP_ALL gz))&&(chkTr (unpackSw r4) oO qD INP_ALL gA))))&&(((((((chkTr (unpackSw sg) 5767190 q5 ae aM)&&(checkNodeS lM p7 p8 lB nq 596265249 9 gB))&&(ae.all (fun a=>a==lU||aw.contains a)))&&(lG.all (fun r=>oF.contains r)))&&((((ae.all (fun a=>a==l9||aG.contains a))&&(lL.all (fun r=>sT.contains r)))&&(ae.all (fun a=>a==lZ||aq.contains a)))&&(mP.all (fun r=>t8.contains r))))&&((((ae.all (fun a=>a==mx||aR.contains a))&&(chkTr (unpackSw 0x34341531b4493e14c549d5cb5636417476df1c62640e0) lM lM ag bR))&&(bR.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x2566d02977111944880027a060e31a2d875221568f) rj vr ag d7)))&&((((d7.all (fun a=>ag.contains a))&&(checkNodeS l7 oQ oR lx pv pv 10 gC))&&(checkNodeS mL sh si mo 32 33 9 dY))&&(chkTr (unpackSw 0x35a14345b74f8e15d52c93dc31941d) n3 qy aH bv))))&&(((((((checkNodeS mL sh si mo 32 33 9 gD)&&(chkTr (unpackSw 0xd924d6c15473df85305d1d16454cb3637d72a359101b18f60348932179509e21268650c3a4818) sj Ef aY d8))&&(d8.all (fun a=>ao.contains a)))&&(checkNodeS mL sh si mo qM 137378 9 gE))&&((((aY.all (fun a=>ai.contains a))&&(aY.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x10359528971b40f8a1) tF qz ai bH))&&(chkTr (unpackSw rZ) p6 n3 ai bf)))&&((((checkNodeS mL sh si mo lK 37120788644 9 gF)&&(ai.all (fun a=>a==63||aY.contains a)))&&(ai.all (fun a=>a==mm||aH.contains a)))&&(nW.all (fun r=>[mm,nv].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma uw:X sf INP_ALL 7:=U _ (G (G (G pc))) (Y 2930 va)
+lemma vb:X nK INP_ALL 7:=U _ (H (G (G pc))) (Y 1849 uw)
+lemma zg:X 114716 ad 4:=U _ (F (G (G pc))) (Z (G (F (G o7))) ub)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma FR:T lT ad 9 lR:=N (I (G (G pc))) (E (Y 4091 vb) (E BV (E zg (E zf J)))) (by decide +kernel)
+lemma FU:T lT ad 9 n4:=B lJ (G (H (G pc))) FQ FR
+lemma FW:T lT ad 9 oE:=B lU (H (H (G pc))) FT (rootFree_reqMono (F (H (G pc))) FU)
+lemma FY:T lT ad 9 ni:=B l9 (I (H (G pc))) FV FW
+lemma FZ:T lT ad 9 []:=B lZ (G (F (G pc))) FX FY
+lemma wB:X lT ad 9:=subRefuteFrom_of_rootFree FZ
+lemma xq:X sN ah 9:=U _ (H (F (G pc))) (Z (F (F (G pc))) wB)
+lemma F0:X rj an 9:=U _ (I (F (G pc))) (Z (G (I (G pc))) xq)
+lemma zh:X uj af 4:=U _ (H (I (G pc))) (Z (H (G (F pb))) wy)
+lemma zi:X uk af 4:=U _ (F (I (G pc))) (Z (F (H (G o7))) w3)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma xr:X qV af 8:=O (I (I (G pc))) (E wn (E wy (E zh (E wp (E zi (E w3 (E uZ J))))))) (by decide +kernel)
+lemma zj:X oP ah 8:=U _ (G (G (H pc))) (Z (H (G (H pc))) xr)
+lemma BX:X vy an 8:=U _ (F (G (H pc))) (Z (I (G (H pc))) zj)
+lemma xt:X p3 an 8:=U _ (G (H (H pc))) (Z (H (H (H pc))) BX)
+lemma zk:X lM an 9:=O (F (H (H pc))) (E xt J) (by decide +kernel)
+lemma Hk:T l7 an 10 []:=N (I (H (H pc))) (E F0 (E zk J)) (by decide +kernel)
+lemma F7:T lM aR 9 []:=rootFree_of_subRefuteFrom _ (Z (G (F (H pc))) zk)
+lemma F5:T lM aq 9 qP:=N (H (F (H pc))) (E u5 J) (by decide +kernel)
+lemma BY:X px aG 7:=U _ (F (F (H pc))) (Z (H (G (H o6))) wq)
+lemma F3:T lM aG 9 mP:=N (I (F (H pc))) (E BY J) (by decide +kernel)
+lemma F1:T lM aw 9 lL:=N (G (I (H pc))) (E yQ J) (by decide +kernel)
+lemma zl:X vz INP_ALL 7:=U _ (H (I (H pc))) (Y 2951 wz)
+lemma zm:X qD INP_ALL 7:=U _ (F (I (H pc))) (Y 2982 zl)
+lemma zn:X oO INP_ALL 7:=U _ (I (I (H pc))) (Y 1958 zm)
+lemma BZ:X 5767190 ae 4:=U _ (G (G (F pc))) (Z (G (F (G o7))) ub)
+lemma F2:T lM ae 9 lG:=N (H (G (F pc))) (E (Y 4087 zn) (E ub (E BZ (E uM (E (Y 4087 yS) J))))) (by decide +kernel)
+lemma F4:T lM ae 9 lL:=B lU (F (G (F pc))) F1 (rootFree_reqMono (I (G (F pc))) F2)
+lemma F6:T lM ae 9 mP:=B l9 (G (H (F pc))) F3 (rootFree_reqMono (H (H (F pc))) F4)
+lemma F8:T lM ae 9 qP:=B lZ (F (H (F pc))) F5 (rootFree_reqMono (I (H (F pc))) F6)
+lemma F9:T lM ae 9 []:=B mx (G (F (F pc))) F7 F8
+lemma uQ:X lM ae 9:=subRefuteFrom_of_rootFree F9
+lemma xu:X lM ag 9:=U _ (H (F (F pc))) (Z (F (F (F pc))) uQ)
+lemma Ga:X rj ag 9:=U _ (I (F (F pc))) (Z (G (I (F pc))) ww)
+lemma Hi:T l7 ag 10 qP:=N (H (I (F pc))) (E xu (E Ga J)) (by decide +kernel)
+lemma Gj:T mL aA 9 []:=N (F (I (F pc))) (E zd J) (by decide +kernel)
+lemma Gb:X n3 aH 7:=U _ (I (I (F pc))) (Z (I (H (G o8))) yz)
+lemma Gh:T mL aH 9 rE:=N (G (G (I pc))) (E Gb J) (by decide +kernel)
+lemma Gc:X sj aY 7:=U _ (H (G (I pc))) (Z (F (G (I pc))) A9)
+lemma Gf:T mL aY 9 nW:=N (I (G (I pc))) (E (Z (G (H (I pc))) u7) (E (Z (H (H (I pc))) w4) (E Gc J))) (by decide +kernel)
+lemma Gd:X tF ai 4:=U _ (F (H (I pc))) (Z (G (F (G o9))) xh)
+lemma Ge:X p6 ai 6:=U _ (I (H (I pc))) (Z (H (F (G pa))) u7)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Gg:T mL ai 9 uI:=N (G (F (I pc))) (E xh (E u7 (E u6 (E Gd (E A6 (E Ge J)))))) (by decide +kernel)
+lemma Gi:T mL ai 9 nW:=B 63 (H (F (I pc))) Gf Gg
+lemma Gk:T mL ai 9 rE:=B mm (F (F (I pc))) Gh (rootFree_reqMono (I (F (I pc))) Gi)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pd:((((((((((ai.all (fun a=>a==nv||aA.contains a))&&(chkTr (unpackSw 0x5d7d11cb3636454d70de85224c3e46c655808682420c39269e51801e79218c324606498) oy mL aj bZ))&&(bZ.all (fun a=>ai.contains a)))&&(chkTr (unpackSw sd) mL oy ar bn))&&((((bn.all (fun a=>aj.contains a))&&(chkTr (unpackSw tb) tq qs al d9))&&(d9.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x8d88138567958977d420715e0990dc01b11d05a38d) oP tq af ea)))&&((((ea.all (fun a=>al.contains a))&&(chkTr (unpackSw 0x5e34914dd50554b7927de80684c60e6826c82912d218d1ce20124d310384004) qF oP an cA))&&(cA.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x4f34365b7e14d51c915044475c8e25d62ca01130561d7a349718b) AX qF ar bS)))&&((((bS.all (fun a=>an.contains a))&&(checkNodeS l7 oQ oR lx pv 2144 10 gG))&&(chkTr (unpackSw 0x54950a5884cb5cc4872432042821c52c61810c31023e13a242036346431f6db71a) tG p6 aV ch))&&(ch.all (fun a=>aA.contains a))))&&(((((((checkNodeS lM p7 p8 lB 32 33 9 gH)&&(aX.all (fun a=>an.contains a)))&&(checkNodeS lM p7 p8 lB 32 33 9 dx))&&(chkTr (unpackSw qc) tH pZ INP_ALL dC))&&((((chkTr (unpackSw pD) pB tH INP_ALL eb)&&(chkTr (unpackSw 0x1812838a171b10959540f1c22c6244) tI pB INP_ALL gI))&&(chkTr (unpackSw 0x47a268f75264e6106cd71149618a) p6 tI INP_ALL ec))&&(chkTr (unpackSw 0xa116406001f0e21236957586546136d6717) tG rA ap b9)))&&((((checkNodeS lM p7 p8 lB nq 562710754 9 gJ)&&(ap.all (fun a=>a==mx||aX.contains a)))&&(chkTr (unpackSw 0x56351158b4c55cb49d26421228c1c619e0e008e10601a3e141231b6df71e8a4) pE lM ai ed))&&(ed.all (fun a=>ap.contains a))))&&((((chkTr (unpackSw 0x1d41932d8256215297) lM pE ai ee)&&(ee.all (fun a=>ai.contains a)))&&(checkNodeS l7 oQ oR lx pv pv 10 gK))&&(chkTr (unpackSw 0x2972152d81d319425671168f75264d60e6d04173954583543133d60417df) tc qV ad bj))))&&(((((((chkTr (unpackSw 0x3434023853014443c64c55835024815c654465b71b75c1c92892ca1447e18a18e2) AX tc al cB)&&(cB.all (fun a=>ad.contains a)))&&(checkNodeS l7 oQ oR lx 32 33 10 ef))&&(chkTr (unpackSw 0xdd55a25e3d985b5822864018831d83537d522439f447) n3 n3 af bf))&&((((checkNodeS qt 838861011 16780320 qX pv 2208 7 gL)&&(chkTr (unpackSw 0x2a32242e11e01a225f69e61c4233a146436031f3e25a35245e14e04a255f086004) 32715571230 qt af bT))&&(bT.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x861061991da21e25c29b2dd3924124994da51d55c59e5db8248a4) qn 58254 INP_ALL dG)))&&((((chkTr (unpackSw 0x75b1435d544f2c98e1) rA qn INP_ALL gM)&&(checkNodeS pM 605179905 25428004 ow 32 32 6 gN))&&(chkTr (unpackSw l8) El pM INP_ALL c9))&&(chkTr (unpackSw 0x61c49618a0043107a2) sK El INP_ALL gO)))&&((((chkTr (unpackSw 0x8c68038447858817c22de21b25c19d2991da497311) tj tD INP_ALL dE)&&(checkNodeS Em 102236170 136314884 tY 0 0 4 []))&&(checkNodeS En 370671642 140509188 qX pv 2144 6 gP))&&(chkTr (unpackSw pQ) qU En INP_ALL gQ))))&&(((((((chkTr (unpackSw qf) s8 qU INP_ALL eg)&&(chkTr (unpackSw 0x28c2081c771268e75164d60f6d038d34d5865025c54c14835440810418a48207df) sO s8 INP_ALL eh))&&(chkTr (unpackSw qd) qt sO INP_ALL gR))&&(chkTr (unpackSw 0x2e419f2621e02a3221) vA qt INP_ALL ei))&&((((chkTr (unpackSw vB) vC vA INP_ALL gS)&&(chkTr (unpackSw 0x14e11a0e00140887516e361768b8d079680a31838c507) sj vC INP_ALL gT))&&(chkTr (unpackSw 0x5d7d11cb3636454d70db84f2493e16c355501978d15e8d2) vD sj INP_ALL bn))&&(chkTr (unpackSw 0x4e008669e20c5248183925a349f562) ul vD INP_ALL bZ)))&&((((chkTr (unpackSw s6) Eo ul INP_ALL ej)&&(checkNodeS 3146508 1048840 2097668 511 0 0 3 []))&&(chkTr (unpackSw 0x55c50459c4ca5d04a22592012a21c72cd19f0de08611004d1520243db39241e3643216dd6626237df) tm 3146508 INP_ALL gU))&&(chkTr (unpackSw 0x15c11d0de05a01b0998e27a145030f5d64952ca189) 738197548 tm INP_ALL gV)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Gl:T mL ai 9 []:=B nv (G (G (G pd))) Gj Gk
+lemma zo:X mL ai 9:=subRefuteFrom_of_rootFree Gl
+lemma xv:X oy aj 9:=U _ (H (G (G pd))) (Z (F (G (G pd))) zo)
+lemma Gm:X mL ar 9:=U _ (I (G (G pd))) (Z (G (H (G pd))) xv)
+lemma xw:X tq al 8:=U _ (H (H (G pd))) (Z (F (H (G pd))) BJ)
+lemma xx:X oP af 8:=U _ (I (H (G pd))) (Z (G (F (G pd))) xw)
+lemma xy:X qF an 8:=U _ (H (F (G pd))) (Z (F (F (G pd))) xx)
+lemma Gn:X AX ar 8:=U _ (I (F (G pd))) (Z (G (I (G pd))) xy)
+lemma Hg:T l7 ar 10 mP:=N (H (I (G pd))) (E Gm (E Gn J)) (by decide +kernel)
+lemma Gx:T lM ax 9 []:=rootFree_of_subRefuteFrom _ (Z (F (G (G pa))) xu)
+lemma Go:X tG aV 7:=U _ (F (I (G pd))) (Z (I (I (G pd))) zd)
+lemma Gv:T lM aV 9 ni:=N (G (G (H pd))) (E Go J) (by decide +kernel)
+lemma Gt:T lM aX 9 oE:=rootFree_of_subRefuteFrom _ (Z (H (G (H pd))) zk)
+lemma Gr:T lM aN 9 lL:=N (F (G (H pd))) (E Br J) (by decide +kernel)
+lemma zp:X tH INP_ALL 5:=U _ (I (G (H pd))) (Y 2476 Bv)
+lemma Gp:X pB INP_ALL 5:=U _ (G (H (H pd))) (Y 2418 zp)
+lemma zq:X tI INP_ALL 5:=U _ (H (H (H pd))) (Y 1394 Gp)
+lemma zr:X p6 INP_ALL 5:=U _ (F (H (H pd))) (Y 1393 zq)
+lemma Gq:X tG ap 6:=U _ (I (H (H pd))) (Z (I (I (F o7))) w4)
+lemma Gs:T lM ap 9 lG:=N (G (F (H pd))) (E yU (E (Y 4063 zr) (E BR (E Gq (E yW J))))) (by decide +kernel)
+lemma Gu:T lM ap 9 lL:=B lU (G (G (F o9))) Gr (rootFree_reqMono (I (G (F pc))) Gs)
+lemma Gw:T lM ap 9 oE:=B mx (H (F (H pd))) Gt Gu
+lemma Gy:T lM ap 9 ni:=B l9 (H (I (H o9))) Gv Gw
+lemma Gz:T lM ap 9 []:=B lZ (I (F (H o9))) Gx Gy
+lemma xz:X lM ap 9:=subRefuteFrom_of_rootFree Gz
+lemma zt:X pE ai 9:=U _ (F (F (H pd))) (Z (I (F (H pd))) xz)
+lemma zu:X lM ai 9:=U _ (G (I (H pd))) (Z (H (I (H pd))) zt)
+lemma He:T l7 ai 10 lL:=N (F (I (H pd))) (E zo (E zu J)) (by decide +kernel)
+lemma zv:X tc ad 8:=U _ (I (I (H pd))) (Z (H (G (H pc))) xr)
+lemma zw:X AX al 8:=U _ (G (G (F pd))) (Z (H (G (F pd))) zv)
+lemma Hc:T l7 al 10 lG:=N (F (G (F pd))) (E zw J) (by decide +kernel)
+lemma GY:X n3 af 6:=U _ (I (G (F pd))) (Z (H (F (G pa))) u7)
+lemma xA:X qt af 7:=O (G (H (F pd))) (E wn (E wi J)) (by decide +kernel)
+lemma GZ:X 32715571230 af 7:=U _ (H (H (F pd))) (Z (F (H (F pd))) xA)
+lemma zx:X qn INP_ALL 5:=U _ (I (H (F pd))) (Y 903 yK)
+lemma zB:X rA INP_ALL 5:=U _ (G (F (F pd))) (Y 2709 zx)
+lemma xB:X pM INP_ALL 6:=O (H (F (F pd))) (E ut J) (by decide +kernel)
+lemma wC:X El INP_ALL 6:=U _ (F (F (F pd))) (Y 2397 xB)
+lemma xD:X sK INP_ALL 6:=U _ (I (F (F pd))) (Y 2521 wC)
+lemma GA:X tj INP_ALL 5:=U _ (G (I (F pd))) (Y 874 yI)
+lemma B0:X Em INP_ALL 4:=O (H (I (F pd))) J (by decide +kernel)
+lemma GB:X En INP_ALL 6:=O (F (I (F pd))) (E GA (E B0 J)) (by decide +kernel)
+lemma B1:X qU INP_ALL 6:=U _ (I (I (F pd))) (Y 1945 GB)
+lemma zy:X s8 INP_ALL 6:=U _ (G (G (I pd))) (Y 1500 B1)
+lemma B2:X sO INP_ALL 6:=U _ (H (G (I pd))) (Y 1486 zy)
+lemma zz:X qt INP_ALL 6:=U _ (F (G (I pd))) (Y 2515 B2)
+lemma B3:X vA INP_ALL 6:=U _ (I (G (I pd))) (Y 3283 zz)
+lemma GC:X vC INP_ALL 6:=U _ (G (H (I pd))) (Y 3313 B3)
+lemma B4:X sj INP_ALL 6:=U _ (H (H (I pd))) (Y 3761 GC)
+lemma zA:X vD INP_ALL 6:=U _ (F (H (I pd))) (Y 1717 B4)
+lemma xC:X ul INP_ALL 6:=U _ (I (H (I pd))) (Y 1461 zA)
+lemma xE:X Eo INP_ALL 6:=U _ (G (F (I pd))) (Y 3229 xC)
+lemma GD:X 3146508 INP_ALL 3:=O (H (F (I pd))) J (by decide +kernel)
+lemma GE:X tm INP_ALL 3:=U _ (F (F (I pd))) (Y 779 GD)
+lemma GG:X 738197548 INP_ALL 3:=U _ (I (F (I pd))) (Y 2641 GE)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pe:((((((((((chkTr (unpackSw pQ) Ep Em INP_ALL gW)&&(chkTr (unpackSw 0x41439a3024483e04da59551b4835c956164870969e60674c6e428c1852631030860df8a1824) 637689894 Ep INP_ALL gX))&&(checkNodeS Er 637681674 134258724 ow pv 2146 6 gY))&&(checkNodeS qr 639254538 144744484 lB ms 2303738914976 8 gZ))&&((((chkTr (unpackSw 0x59871e41212488628c0a10600e201f) rj qr INP_ALL da)&&(chkTr (unpackSw vp) 4792338 74898 ae cC))&&(cC.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x19f1e02212622a32e4) tJ qs ae a4)))&&((((chkTr (unpackSw sc) vE tJ ae cD)&&(cD.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x8097c87878cc88b84a) Es vE ae ek))&&(ek.all (fun a=>ae.contains a))))&&((((chkTr (unpackSw vF) tr Es ae cE)&&(cE.all (fun a=>ae.contains a)))&&(checkNodeS nO ts t6 mo qM 133347 8 g0))&&(chkTr (unpackSw 0x5a15944d7418df5d32c711d0dc09b) oq tX INP_ALL dH)))&&(((((((chkTr (unpackSw 0x2475530cd85f6d93c111104e15208f) r6 pA ah a5)&&(chkTr (unpackSw 0x31d79a19b49c01e88e28f5901121e14e206450a08c0d8) ui r6 af el))&&(el.all (fun a=>ah.contains a)))&&(checkNodeS nO ts t6 mo nq 562968802 8 g1))&&((((chkTr (unpackSw 0xc52426c65413c384504b64c4c73497cb11d28c71e59941b88601961831579809b692812764) Et pA al a5)&&(chkTr (unpackSw 0xc10416d965985f7df3cd34d5534d32471c7) uj Et al em))&&(em.all (fun a=>al.contains a)))&&(chkTr (unpackSw 0x7056835d374144d1598df2c76425536d93cd0c185f247601) 323825683 ul INP_ALL ej)))&&((((checkNodeS nO ts t6 mo nj 8796322 8 g2)&&(chkTr (unpackSw 0x44d5d37416066c46836427052c61812442031c22851418df) tX oq ad a3))&&(chkTr (unpackSw 0x3124986427056836067416c41c22852031812c62440067a4) t1 qR ad bt))&&(checkNodeS nO ts t6 mo pv uJ 8 g3)))&&((((checkNodeS pK 302059712 16786432 tY 0 0 5 [])&&(chkTr (unpackSw vG) pJ pK INP_ALL a4))&&(chkTr (unpackSw vF) nC pJ INP_ALL cE))&&(checkNodeS nO ts t6 mo nq 562440354 8 g4))))&&(((((((INP_ALL.all (fun a=>a==nv||ad.contains a))&&(qi.all (fun r=>[nv,63,mV,mm].contains r)))&&(INP_ALL.all (fun a=>a==63||al.contains a)))&&(INP_ALL.all (fun a=>a==mm||af.contains a)))&&((((qk.all (fun r=>[mm,mV].contains r))&&(INP_ALL.all (fun a=>a==mV||ae.contains a)))&&(chkTr (unpackSw l8) 10385895 nO INP_ALL g5))&&(chkTr (unpackSw 0x4513d15d755775d6dd2cb24b16301f0e40a10601228e2863) vH 10385895 INP_ALL g6)))&&((((chkTr (unpackSw 0x31f49942289028a59c7161043617cf1c94db6550434645de) vI vH INP_ALL g7)&&(chkTr (unpackSw 0x7586956136547176d6) vJ vI INP_ALL g8))&&(chkTr (unpackSw vK) 3994575 vJ INP_ALL db))&&(chkTr (unpackSw 0x55c51b59d4da5de499) Eu 3994575 INP_ALL g9)))&&((((chkTr (unpackSw 0x64874c6896ca00531160b7a349719d) Ev Eu INP_ALL hk)&&(chkTr (unpackSw 0x2561d42971932152d8) 511303710 Ev INP_ALL hB))&&(chkTr (unpackSw 0x25c1da1992de21b29d3dc35a31945e39b41d55c4da4995de51b59d) tF rg af bi))&&(chkTr (unpackSw 0xda25955b3de85d1c14c33467c529f5a142448930c398) qz pA af a5))))&&(((((((chkTr (unpackSw 0x61c00418a4963107a2) 469762076 tp af bP)&&(checkNodeS l7 oQ oR lx oJ 0x8e59658618a3 10 hC))&&(checkNodeS l7 oQ oR lx 32 32 10 cF))&&(chkTr (unpackSw 0x51b4d949a5de59d55c68f64d60e7527116d07df38934730844c40b3ca041) p3 oP ad cA))&&((((checkNodeS l7 oQ oR lx 32 33 10 c8)&&(chkTr (unpackSw 0x69d0a339120580b5170601e061d00b3111a37854970e22621642e4) p4 rA INP_ALL hE))&&(chkTr (unpackSw 0x1038a128940f71b595) 15267323904 p4 INP_ALL en))&&(chkTr (unpackSw 0x8602480c23ce6da554) 23622410262 p6 INP_ALL hG)))&&((((checkNodeS mL sh si mo lK vL 8 hH)&&(checkNodeS vM 9663811584 34370519040 rV 0 0 4 []))&&(chkTr (unpackSw 0x8540d36d82553d779a49801961e19b31d8ce5d715d7522cf4518a059411a70e2a14207c264e1c380309b68f) Ew vM INP_ALL hI))&&(checkNodeS l7 oQ oR lx o2 0x9649249228a2861 10 hJ)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma GF:X Ep INP_ALL 4:=U _ (G (G (G pe))) (Y 921 B0)
+lemma GH:X 637689894 INP_ALL 4:=U _ (H (G (G pe))) (Y 476 GF)
+lemma B5:X Er INP_ALL 6:=O (F (G (G pe))) (E GG (E GH J)) (by decide +kernel)
+lemma zC:X qr INP_ALL 8:=O (I (G (G pe))) (E wv (E uu (E zB (E zx (E xD (E xE (E B5 J))))))) (by decide +kernel)
+lemma G0:X rj INP_ALL 8:=U _ (G (H (G pe))) (Y 2973 zC)
+lemma B6:X 4792338 ae 4:=U _ (H (H (G pe))) (Z (F (H (G pe))) xp)
+lemma zD:X tJ ae 7:=U _ (I (H (G pe))) (Z (G (H (I o9))) uO)
+lemma GI:X vE ae 7:=U _ (G (F (G pe))) (Z (H (F (G pe))) zD)
+lemma zE:X Es ae 7:=U _ (F (F (G pe))) (Z (I (F (G pe))) GI)
+lemma wD:X tr ae 7:=U _ (G (I (G pe))) (Z (H (I (G pe))) zE)
+lemma GU:T nO ae 8 []:=N (F (I (G pe))) (E B6 (E xj (E wD J))) (by decide +kernel)
+lemma GK:X oq INP_ALL 5:=U _ (I (I (G pe))) (Y 2253 uv)
+lemma GJ:X r6 ah 4:=U _ (G (G (H pe))) (Z (I (F (I o9))) u6)
+lemma B7:X ui af 4:=U _ (H (G (H pe))) (Z (F (G (H pe))) GJ)
+lemma GS:T nO af 8 nR:=N (I (G (H pe))) (E (Y 4079 GK) (E B7 (E zh (E yo (E (Y 4079 xC) J))))) (by decide +kernel)
+lemma B8:X Et al 4:=U _ (G (H (H pe))) (Z (I (F (I o9))) u6)
+lemma GM:X uj al 4:=U _ (H (H (H pe))) (Z (F (H (H pe))) B8)
+lemma B9:X 323825683 INP_ALL 6:=U _ (I (H (H pe))) (Y 3229 xC)
+lemma GQ:T nO al 8 qk:=N (G (F (H pe))) (E (Y 4094 yN) (E (Y 4094 uv) (E GM (E (Y 4094 B9) J)))) (by decide +kernel)
+lemma Ca:X tX ad 6:=U _ (H (F (H pe))) (Z (H (F (F o7))) wk)
+lemma zF:X t1 ad 6:=U _ (F (F (H pe))) (Z (I (F (F o7))) wl)
+lemma GN:T nO ad 8 rt:=N (I (F (H pe))) (E Ca (E zF J)) (by decide +kernel)
+lemma wE:X pK INP_ALL 5:=O (G (I (H pe))) J (by decide +kernel)
+lemma xF:X pJ INP_ALL 5:=U _ (H (I (H pe))) (Y 1238 wE)
+lemma wF:X nC INP_ALL 5:=U _ (F (I (H pe))) (Y 2262 xF)
+lemma GP:T nO INP_ALL 8 qi:=N (I (I (H pe))) (E yN (E wF (E yL (E xC (E B9 J))))) (by decide +kernel)
+lemma GR:T nO INP_ALL 8 rt:=B nv (G (G (F pe))) GN (rootFree_reqMono (H (G (F pe))) GP)
+lemma GT:T nO INP_ALL 8 qk:=B 63 (F (G (F pe))) GQ GR
+lemma GV:T nO INP_ALL 8 nR:=B mm (I (G (F pe))) GS (rootFree_reqMono (G (H (F pe))) GT)
+lemma GW:T nO INP_ALL 8 []:=B mV (H (H (F pe))) GU GV
+lemma zG:X nO INP_ALL 8:=subRefuteFrom_of_rootFree GW
+lemma xG:X 10385895 INP_ALL 8:=U _ (F (H (F pe))) (Y 3293 zG)
+lemma xH:X vH INP_ALL 8:=U _ (I (H (F pe))) (Y 2511 xG)
+lemma GX:X vI INP_ALL 8:=U _ (G (F (F pe))) (Y 1518 xH)
+lemma zH:X vJ INP_ALL 8:=U _ (H (F (F pe))) (Y 1014 GX)
+lemma wG:X 3994575 INP_ALL 8:=U _ (F (F (F pe))) (Y 1006 zH)
+lemma zI:X Eu INP_ALL 8:=U _ (I (F (F pe))) (Y 975 wG)
+lemma Cb:X Ev INP_ALL 8:=U _ (G (I (F pe))) (Y 983 zI)
+lemma wH:X 511303710 INP_ALL 8:=U _ (H (I (F pe))) (Y 1943 Cb)
+lemma G1:X tF af 4:=U _ (F (I (F pe))) (Z (H (G (H pb))) xn)
+lemma G2:X qz af 4:=U _ (I (I (F pe))) (Z (I (F (I o9))) u6)
+lemma G3:X 469762076 af 4:=U _ (G (G (I pe))) (Z (H (G (F pb))) wy)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ha:T l7 af 10 oi:=N (H (G (I pe))) (E GY (E GZ (E (Y 4079 G0) (E (Y 4079 wH) (E G1 (E G2 (E G3 (E (Y 4079 zA) J)))))))) (by decide +kernel)
+lemma G8:T l7 ae 10 mJ:=N (F (G (I pe))) (E uQ J) (by decide +kernel)
+lemma G6:T l7 ap 10 mw:=N (F (G (I pe))) (E xz J) (by decide +kernel)
+lemma Cc:X p3 ad 8:=U _ (I (G (I pe))) (Z (F (F (G pd))) xx)
+lemma G4:T l7 ad 10 mg:=N (G (H (I pe))) (E Cc J) (by decide +kernel)
+lemma zJ:X p4 INP_ALL 5:=U _ (H (H (I pe))) (Y 917 zB)
+lemma Cd:X 15267323904 INP_ALL 5:=U _ (F (H (I pe))) (Y 1716 zJ)
+lemma zK:X 23622410262 INP_ALL 5:=U _ (I (H (I pe))) (Y 1829 zr)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma zL:X mL INP_ALL 8:=O (G (F (I pe))) (E zr (E Cd (E zK (E zB (E B4 (E zA J)))))) (by decide +kernel)
+lemma Ce:X vM INP_ALL 4:=O (H (F (I pe))) J (by decide +kernel)
+lemma Cf:X Ew INP_ALL 4:=U _ (F (F (I pe))) (Y 2668 Ce)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma G5:T l7 INP_ALL 10 mK:=N (I (F (I pe))) (E zL (E wH (E zn (E vb (E uw (E yO (E zJ (E zK (E Cd (E Cf J)))))))))) (by decide +kernel)
+abbrev zN:List St:=(Rq mt rc hW ag o5 ma 0x20820820820820820820820 0x269e79e39249658a28a28a2 12).flatMap (kidsL mt ma 0x20820820820820820820820 11)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Hs:(Rq mt rc hW ag o5 ma 0x20820820820820820820820 0x269e79e39249658a28a28a2 12).all (fun s=>!isGoalW rc s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Hr:(zN.take 8).all (Fn mt rc rd ma 0x20820820820820820820820 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Hq:(zN.drop 8).all (Fn mt rc rd ma 0x20820820820820820820820 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pf:((((((((((mK.all (fun r=>[nv,63,mV,mm,mu,mx,l9,lU,lZ].contains r))&&(INP_ALL.all (fun a=>a==mu||ap.contains a)))&&(mg.all (fun r=>[mu,63,mV,mm,mx,l9,lU,lZ].contains r)))&&(mw.all (fun r=>[mV,63,mm,mx,l9,lU,lZ].contains r)))&&((((mJ.all (fun r=>[mm,63,mx,l9,lU,lZ].contains r))&&(INP_ALL.all (fun a=>a==lU||ai.contains a)))&&(INP_ALL.all (fun a=>a==l9||ar.contains a)))&&(INP_ALL.all (fun a=>a==lZ||ag.contains a))))&&((((INP_ALL.all (fun a=>a==mx||an.contains a))&&(chkTr (unpackSw vN) 32715696030 l7 INP_ALL hO))&&(checkNodeS mt rc rd ma nj 8800548 12 hQ))&&(chkTr (unpackSw 0x4c85cc50954a48758b) pE lM ag eo)))&&((((eo.all (fun a=>ag.contains a))&&(chkTr (unpackSw 0x417df1c735964d4d33dc41d39b45e) tK pE ag ep))&&(ep.all (fun a=>ag.contains a)))&&(chkTr (unpackSw 0x4565d1d14d77e334b20f2d218d250) lY lY ag cy)))&&(((((((chkTr (unpackSw vO) p0 sf INP_ALL c7)&&(chkTr (unpackSw 0x58b50954a4875cc4c8) re nK INP_ALL hU))&&(chkTr (unpackSw 0x69a3823433c4446405301208514820) 117440519 sF af b2))&&(checkNodeS qW 370757651 21241860 ob nj 9320675 8 hV))&&((((chkTr (unpackSw 0x4493153e134341b5c755f4c159974b6e36452641c60e0) qW qW ag er)&&(er.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0xdc56205a4e011d5a301b1896034a130f79515e5e4) q6 qW ag bU))&&(bU.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0xc524b6e35573d185d66061f6a1764) pA pA ag a5)&&(checkNodeS mt rc rd ma 0x20820820820820820820820 0x269e79e39249658a28a28a2 12 hW))&&(ag.all (fun a=>a==mm||aL.contains a)))&&(o5.all (fun r=>[mm,63,rX,nv,mu].contains r))))&&((((ag.all (fun a=>a==rX||aK.contains a))&&(oX.all (fun r=>[rX,63,nv,mu].contains r)))&&(ag.all (fun a=>a==63||aJ.contains a)))&&(ag.all (fun a=>a==mu||ax.contains a)))))&&(((((((qC.all (fun r=>[mu,nv].contains r))&&(ag.all (fun a=>a==nv||aB.contains a)))&&(chkKill mt 12 14 aL))&&(aL.all (fun a=>ag.contains a)))&&((((chkTr (unpackSw 0x1e02a322119f2e4262) rk oZ aE bw)&&(chkTr (unpackSw 0x40f39259551871b69e1e02a122419f2e32620601240a301f1610e2) pB oZ aE bw))&&(checkNodeS tL 1946157393 55851355172 lV qM 141474 10 hX))&&(chkKill tL 10 14 aE)))&&((((chkTr (unpackSw pD) 318768320 uf af b3)&&(checkNodeS um 370753554 4202500 134217727 32 34 7 hY))&&(au.all (fun a=>an.contains a)))&&(chkTr (unpackSw se) 369190294 um au cG)))&&((((cG.all (fun a=>au.contains a))&&(chkTr (unpackSw 0x3874013d345f3595094875835495e14db20a2842e21dc08416305d8227de69c) 385877463 um au cG))&&(checkNodeS lY tn t4 qZ o2 0x9658a29659658a2 10 hZ))&&(au.all (fun a=>af.contains a)))))&&(((((((chkKill lY 10 14 au)&&(checkNodeS mv qu p9 lB 32 33 9 dc))&&(chkTr (unpackSw 0x44931b3cf3953434215ca49c5554c45a27476db64171f2491c62a40c3120861) qT oq ar a3))&&(checkNodeS mv qu p9 lB qM 141540 9 h5))&&((((aT.all (fun a=>af.contains a))&&(aT.all (fun a=>ar.contains a)))&&(chkTr (unpackSw 0x8d67847d081c88a75560364f7094864d258c04d107408) qp r3 ai a8))&&(chkTr (unpackSw 0x54a3ca4c83485cc44c50938948730758b40b) sL qp ai es)))&&((((es.all (fun a=>ai.contains a))&&(checkNodeS mv qu p9 lB nj 9054371 9 h6))&&(aH.all (fun a=>af.contains a)))&&(aH.all (fun a=>ai.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma G7:T l7 INP_ALL 10 mg:=B nv (G (G (F pe))) G4 (rootFree_reqMono (G (G (G pf))) G5)
+lemma G9:T l7 INP_ALL 10 mw:=B mu (H (G (G pf))) G6 (rootFree_reqMono (F (G (G pf))) G7)
+lemma Hb:T l7 INP_ALL 10 mJ:=B mV (H (H (F pe))) G8 (rootFree_reqMono (I (G (G pf))) G9)
+lemma Hd:T l7 INP_ALL 10 oi:=B mm (I (G (F pe))) Ha (rootFree_reqMono (G (H (G pf))) Hb)
+lemma Hf:T l7 INP_ALL 10 lG:=B 63 (F (G (F pe))) Hc Hd
+lemma Hh:T l7 INP_ALL 10 lL:=B lU (H (H (G pf))) He (rootFree_reqMono (I (G (F pc))) Hf)
+lemma Hj:T l7 INP_ALL 10 mP:=B l9 (F (H (G pf))) Hg (rootFree_reqMono (H (H (F pc))) Hh)
+lemma Hl:T l7 INP_ALL 10 qP:=B lZ (I (H (G pf))) Hi (rootFree_reqMono (I (H (F pc))) Hj)
+lemma Hm:T l7 INP_ALL 10 []:=B mx (G (F (G pf))) Hk Hl
+lemma Cg:X l7 INP_ALL 10:=subRefuteFrom_of_rootFree Hm
+lemma xI:X 32715696030 INP_ALL 10:=U _ (H (F (G pf))) (Y 1981 Cg)
+lemma Hu:T mt aL 12 oX:=N (F (F (G pf))) (E Hn (E Ch (E Ho (E (Y 3055 xI) J)))) (by decide +kernel)
+lemma zM:X pE ag 9:=U _ (I (F (G pf))) (Z (G (I (G pf))) xu)
+lemma Cj:X tK ag 9:=U _ (H (I (G pf))) (Z (F (I (G pf))) zM)
+lemma Ck:X lY ag 9:=U _ (I (I (G pf))) (Z (H (F (H pb))) y8)
+lemma zO:X p0 INP_ALL 7:=U _ (G (G (H pf))) (Y 1849 uw)
+lemma Ht:X re INP_ALL 7:=U _ (H (G (H pf))) (Y 1837 vb)
+lemma Ci:X 117440519 af 4:=U _ (F (G (H pf))) (Z (G (H (G o7))) yn)
+lemma Hp:X qW af 8:=O (I (G (H pf))) (E wy (E Ci (E B7 (E yn J)))) (by decide +kernel)
+lemma wI:X qW ag 8:=U _ (G (H (H pf))) (Z (H (H (H pf))) Hp)
+lemma zP:X q6 ag 8:=U _ (F (H (H pf))) (Z (I (H (H pf))) wI)
+lemma Cl:X pA ag 4:=U _ (G (F (H pf))) (Z (I (F (I o9))) u6)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Hv:T mt ag 12 o5:=N (H (F (H pf))) (E BD (E zM (E ww (E Cj (E y5 (E Ck (E u0 (E u9 (E (Y 3071 zO) (E (Y 3071 Ht) (E zP (E Cl (E BI (E y0 (E (Y 3071 xi) J))))))))))))))) (expandR mt rc rd ma 0x20820820820820820820820 9 (Rq mt rc hW ag o5 ma 0x20820820820820820820820 0x269e79e39249658a28a28a2 12) Hs (all_first zN (Fn mt rc rd ma 0x20820820820820820820820 11) 8 Hr Hq))
+lemma Hx:T mt ag 12 oX:=B mm (F (F (H pf))) Hu (rootFree_reqMono (I (F (H pf))) Hv)
+lemma Hz:T mt ag 12 rH:=B rX (G (I (H pf))) Hw (rootFree_reqMono (H (I (H pf))) Hx)
+lemma HB:T mt ag 12 qC:=B 63 (F (I (H pf))) Hy Hz
+lemma HD:T mt ag 12 rE:=B mu (I (I (H pf))) HA (rootFree_reqMono (G (G (F pf))) HB)
+lemma HE:T mt ag 12 []:=B nv (H (G (F pf))) HC HD
+lemma vc:X mt ag 12:=subRefuteFrom_of_rootFree HE
+lemma Rz:T lA aL 14 [63,rX,nv,mV,mu,lJ,mx,l9,lU,lK]:=killP (F (G (F pf))) (Z (I (G (F pf))) vc)
+lemma HF:X rk aE 7:=U _ (G (H (F pf))) (Z (H (F (G o8))) w5)
+lemma HG:X pB aE 7:=U _ (H (H (F pf))) (Z (H (F (G o8))) w5)
+lemma Cm:X tL aE 10:=O (F (H (F pf))) (E HF (E HG (E yA J))) (by decide +kernel)
+lemma RA:T lA aE 14 [63,rX,nv,mV,mu,mx,l9,lU,lZ,lK]:=killP (I (H (F pf))) Cm
+lemma Co:X 318768320 af 4:=U _ (G (F (F pf))) (Z (F (F (G o7))) wi)
+lemma Cn:X um au 7:=O (H (F (F pf))) (E (Z (F (F (F pf))) wj) J) (by decide +kernel)
+lemma HH:X 369190294 au 7:=U _ (I (F (F pf))) (Z (G (I (F pf))) Cn)
+lemma HI:X 385877463 au 7:=U _ (H (I (F pf))) (Z (G (I (F pf))) Cn)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma zQ:X lY au 10:=O (F (I (F pf))) (E xl (E BM (E (Z (F (F (F pf))) BO) (E (Z (F (F (F pf))) BP) (E (Z (I (I (F pf))) Co) (E (Z (I (I (F pf))) Ci) (E HH (E HI (E (Z (F (F (F pf))) wj) (E (Z (F (F (F pf))) BQ) J)))))))))) (by decide +kernel)
+lemma RB:T lA au 14 [63,rX,nv,mV,mu,lJ,l9,lU,lZ,lK]:=killP (G (G (I pf))) zQ
+lemma HQ:T mv ao 9 []:=N (H (G (I pf))) (E wq J) (by decide +kernel)
+lemma HJ:X qT ar 6:=U _ (F (G (I pf))) (Z (H (F (F o7))) wk)
+lemma HO:T mv aT 9 t9:=N (I (G (I pf))) (E (Z (G (H (I pf))) zi) (E (Y 3823 uu) (E (Z (H (H (I pf))) HJ) J))) (by decide +kernel)
+lemma vd:X qp ai 6:=U _ (F (H (I pf))) (Z (G (G (H o8))) w6)
+lemma Cp:X sL ai 6:=U _ (I (H (I pf))) (Z (G (F (I pf))) vd)
+lemma HM:T mv aH 9 nH:=N (H (F (I pf))) (E (Y 3567 yJ) (E (Z (F (F (I pf))) wr) (E (Z (I (F (I pf))) vd) (E (Z (I (F (I pf))) Cp) J)))) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pg:((((((((((checkNodeS mv qu p9 lB 32 33 9 h7)&&(chkTr (unpackSw 0x6d90c155324785f3cd) 562298913 qS af a9))&&(checkNodeS mv qu p9 lB ms 2375730481442 9 h8))&&(af.all (fun a=>a==lJ||aE.contains a)))&&((((af.all (fun a=>a==lU||aH.contains a))&&(n5.all (fun r=>[lU,l9,lK].contains r)))&&(af.all (fun a=>a==l9||aT.contains a)))&&(af.all (fun a=>a==lK||ao.contains a))))&&((((chkTr (unpackSw mS) qa mv af bo)&&(bo.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x24d54e0d18526d03cf28158288671140348878c60d3097d864e35575246168f) qy pC ad a6))&&(chkTr (unpackSw s7) pW rD ad ck)))&&((((checkNodeS nJ 10738139162 51554328608 lV nj 9054370 9 h9)&&(chkTr (unpackSw 0x35941d39a31b45e3dc4c758b5084895cc54a65b6991c92070410817df81f) m8 nJ af et))&&(et.all (fun a=>ad.contains a)))&&(checkNodeS Ex 839061523 16785440 134217727 32 32 8 eu)))&&(((((((chkTr (unpackSw 0x65160b75d7056e36971d218c2c52862642187d07a48e388481604d0050934cf4985d7312451) 318846163 Ex aL ev)&&(ev.all (fun a=>ao.contains a)))&&(checkNodeS mH sH s4 ob 32 32 9 ia))&&(checkNodeS mH sH s4 ob 32 33 9 ib))&&((((chkTr (unpackSw ti) nC nC au aP)&&(checkNodeS mH sH s4 ob 32 33 9 eu))&&(checkNodeS mH sH s4 ob 32 33 9 ic))&&(checkNodeS mH sH s4 ob nj 9586978 9 ie)))&&((((af.all (fun a=>a==mx||au.contains a))&&(pN.all (fun r=>[lK,lZ].contains r)))&&(af.all (fun a=>a==lZ||aL.contains a)))&&(chkTr (unpackSw 0x1e019f2e42a3262221) pF mH af cH)))&&((((cH.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x55c51b59d4da5de4993dc39b41d35a45e319) qT qw al bu))&&(checkNodeS sP 302583808 157589504 ow 32 32 7 dO))&&(chkTr (unpackSw 0x34641238c31e4643d84c459850a49c5e264171e68775f1c22862021812e024404512408601f1630e27e3824) rJ sP aj ew))))&&(((((((ew.all (fun a=>ad.contains a))&&(chkTr (unpackSw 0x6016345175d8c55d72cb01f0e20a1) sk rJ ag cI))&&(cI.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x4e66010d40128759371f8991504442ca5d67628dc08f6a1) rl sk ah ex))&&((((ex.all (fun a=>ag.contains a))&&(chkTr (unpackSw 0x1d431061c7a219600448a2d8215297) qG rl ai cJ))&&(cJ.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x2465450c18416c33c228c58c1078867094081a448601f6213201de4c90617c365b35b2d875544968f) sl qG al ey)))&&((((ey.all (fun a=>ai.contains a))&&(checkNodeS mv qu p9 lB lK 39217146018 9 ig))&&(chkTr (unpackSw qN) qa mv ap bV))&&(bV.all (fun a=>al.contains a))))&&((((chkTr (unpackSw 0x51e4d248658c56464f6037096e17d078488a302408185) pG qa ai bV)&&(bV.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x6d064e75268f60d711) rm pG ai cK))&&(cK.all (fun a=>ai.contains a)))))&&(((((((checkNodeS lO n6 n7 lE pv uJ 11 ii)&&(chkTr (unpackSw mS) oS my aZ bB))&&(checkNodeS lO n6 n7 lE 32 32 11 ij))&&(chkTr (unpackSw w1) rn rJ aj cI))&&((((checkNodeS 971477049 805507097 165969952 lV 32 32 8 ez)&&(chkTr (unpackSw 0x2a32212e41e019f2624233a146436031f3e25a35215e44e049f562) rk oZ af eA))&&(eA.all (fun a=>af.contains a)))&&(chkTr (unpackSw 0x85e5590dd25a3db7980171943151632e0461282403349) pC pC af a6)))&&((((checkNodeS lO n6 n7 lE nq 613574819 11 ik)&&(checkNodeS mv qu p9 lB pv 2144 8 il))&&(chkTr (unpackSw 0x25c1da59340d89f1012997072de21b) 2929344 Ew INP_ALL im))&&(checkNodeS 6657600 69696 6587904 tY 0 0 3 [])))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma HK:T mv aE 9 n5:=N (G (G (G pg))) (E yA J) (by decide +kernel)
+lemma Cq:X 562298913 af 4:=U _ (H (G (G pg))) (Z (G (H (F o8))) u3)
+lemma HL:T mv af 9 lD:=N (F (G (G pg))) (E wr (E Bo (E u3 (E Cq (E wp (E zi (E uZ J))))))) (by decide +kernel)
+lemma HN:T mv af 9 n5:=B lJ (I (G (G pg))) HK HL
+lemma HP:T mv af 9 nH:=B lU (G (H (G pg))) HM (rootFree_reqMono (H (H (G pg))) HN)
+lemma HR:T mv af 9 t9:=B l9 (F (H (G pg))) HO HP
+lemma HS:T mv af 9 []:=B lK (I (H (G pg))) HQ HR
+lemma zR:X mv af 9:=subRefuteFrom_of_rootFree HS
+lemma Jd:X qa af 9:=U _ (G (F (G pg))) (Z (H (F (G pg))) zR)
+lemma HT:X qy ad 6:=U _ (F (F (G pg))) (Z (I (F (G pa))) wx)
+lemma HU:X pW ad 6:=U _ (I (F (G pg))) (Z (H (I (H o6))) xd)
+lemma Cr:X nJ ad 9:=O (G (I (G pg))) (E HT (E HU (E xd (E zF J)))) (by decide +kernel)
+lemma CW:X m8 af 9:=U _ (H (I (G pg))) (Z (F (I (G pg))) Cr)
+lemma HV:X Ex ao 8:=O (I (I (G pg))) (E uc J) (by decide +kernel)
+lemma HW:X 318846163 aL 8:=U _ (G (G (H pg))) (Z (H (G (H pg))) HV)
+lemma H4:T mH aL 9 []:=N (F (G (H pg))) (E HW J) (by decide +kernel)
+lemma H2:T mH ao 9 ni:=N (I (G (H pg))) (E wm J) (by decide +kernel)
+lemma HX:X nC au 7:=U _ (G (H (H pg))) (Z (I (G (F o7))) uc)
+lemma H0:T mH au 9 pN:=N (H (H (H pg))) (E HX J) (by decide +kernel)
+lemma HY:T mH aE 9 pP:=N (F (H (H pg))) (E w5 J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma HZ:T mH af 9 mD:=N (I (H (H pg))) (E wn (E wi (E zh (E Co J)))) (by decide +kernel)
+lemma H1:T mH af 9 pP:=B lJ (I (G (G pg))) HY HZ
+lemma H3:T mH af 9 pN:=B mx (G (F (H pg))) H0 H1
+lemma H5:T mH af 9 ni:=B lK (I (H (G pg))) H2 (rootFree_reqMono (H (F (H pg))) H3)
+lemma H6:T mH af 9 []:=B lZ (F (F (H pg))) H4 H5
+lemma Cs:X mH af 9:=subRefuteFrom_of_rootFree H6
+lemma CX:X pF af 9:=U _ (I (F (H pg))) (Z (G (I (H pg))) Cs)
+lemma H8:X qT al 6:=U _ (H (I (H pg))) (Z (I (G (I o7))) yx)
+lemma H7:X sP ad 7:=O (F (I (H pg))) (E wl J) (by decide +kernel)
+lemma xJ:X rJ aj 7:=U _ (I (I (H pg))) (Z (G (G (F pg))) H7)
+lemma xK:X sk ag 7:=U _ (H (G (F pg))) (Z (F (G (F pg))) xJ)
+lemma xL:X rl ah 7:=U _ (I (G (F pg))) (Z (G (H (F pg))) xK)
+lemma Ct:X qG ai 7:=U _ (H (H (F pg))) (Z (F (H (F pg))) xL)
+lemma H9:X sl al 7:=U _ (I (H (F pg))) (Z (G (F (F pg))) Ct)
+lemma xM:X mv al 9:=O (H (F (F pg))) (E H8 (E w7 (E w8 (E H9 (E (Y 4094 ud) (E Bj J)))))) (by decide +kernel)
+lemma Cu:X qa ap 9:=U _ (F (F (F pg))) (Z (I (F (F pg))) xM)
+lemma xN:X pG ai 9:=U _ (G (I (F pg))) (Z (H (I (F pg))) Cu)
+lemma Cv:X rm ai 9:=U _ (F (I (F pg))) (Z (I (I (F pg))) xN)
+lemma Ja:T lO ai 11 []:=N (G (G (I pg))) (E Cv (E xN J)) (by decide +kernel)
+lemma Cw:X oS aZ 10:=U _ (H (G (I pg))) (Z (I (F (I o8))) w9)
+lemma Iw:T lO aZ 11 mn:=N (F (G (I pg))) (E Cw J) (by decide +kernel)
+lemma Cx:X rn aj 7:=U _ (I (G (I pg))) (Z (F (G (F pg))) xJ)
+lemma Ia:X 971477049 aj 8:=O (G (H (I pg))) (E xJ J) (by decide +kernel)
+lemma zS:X rk af 6:=U _ (H (H (I pg))) (Z (F (H (I pg))) wn)
+lemma zT:X pC af 6:=U _ (I (H (I pg))) (Z (I (F (G pa))) wx)
+lemma Iu:T lO ao 11 ru:=N (G (F (I pg))) (E (Z (F (H (F o7))) Cx) (E (Z (F (H (F o7))) Ia) (E (Z (F (H (F o7))) yB) (E (Z (G (I (G o7))) zS) (E (Z (G (I (G o7))) zT) J))))) (by decide +kernel)
+lemma Ib:T mv ai 8 []:=N (H (F (I pg))) (E (Y 3583 ud) (E vd J)) (by decide +kernel)
+lemma zU:X 2929344 INP_ALL 4:=U _ (F (F (I pg))) (Y 1692 Cf)
+lemma zV:X 6657600 INP_ALL 3:=O (I (F (I pg))) J (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma ph:((((((((((checkNodeS AY 594112 6596096 ow qM 133281 6 io)&&(chkTr (unpackSw rK) vQ AY INP_ALL eB))&&(chkTr (unpackSw 0x88612441259828c71e8038447817c2) sl vQ INP_ALL ip))&&(checkNodeS mv qu p9 lB nq 562702496 8 iq))&&((((chkTr (unpackSw mS) qa mv INP_ALL ir)&&(chkTr (unpackSw qH) sn qa INP_ALL it))&&(chkTr (unpackSw 0x88a10740858c70981008d38e51220868e0df3e05646e030248660245475435a) vR sn INP_ALL iu))&&(chkTr (unpackSw vS) rm vR INP_ALL iv)))&&((((chkTr (unpackSw 0x35a45e31941d3dc39b) pG rm INP_ALL iw)&&(chkTr (unpackSw 0x4135964d7df4c71d345e5cc39b5093dc54a41d58b) 187245 sK INP_ALL eC))&&(chkTr (unpackSw 0x2d67628dc14a5c445019562179b00948330f2440d61d466005428371b8a111558940f6a1) tM qt INP_ALL ei))&&(chkTr (unpackSw vK) 3933135 tM INP_ALL eD)))&&((((chkTr (unpackSw 0x55050f5914cd5d248e1c70416597df) 62415 3933135 INP_ALL ix)&&(chkTr (unpackSw 0x20824c08e04f0d215011100d82086451455869a6de) 162279 62415 INP_ALL eE))&&(chkTr (unpackSw 0x6a06c274871460e39f3c14474130a30540c514b1170132211e02632e129519f5225575e3824) tN pM ah bF))&&(chkTr (unpackSw 0xe228c59812488671e41201f0600a1) uE tN ah bE)))&&(((((((bE.all (fun a=>ah.contains a))&&(checkNodeS sX 152011 43556 tu nj 8788065 8 iy))&&(checkNodeS sX 152011 43556 tu 32 32 8 iz))&&(INP_ALL.all (fun a=>a==lJ||ah.contains a)))&&((((chkTr (unpackSw 0x218831a35939b3dc41d45e4994da51b55c59d5de61a7a0) Ey sX INP_ALL iA)&&(chkTr (unpackSw 0x5a4c815c4507448e25ca2d609938d68181f50721311d58b) 721423083 sK INP_ALL eC))&&(checkNodeS Ez 639107531 p9 lF lK 37086701600 9 iB))&&(chkTr (unpackSw l8) 57811619893 Ez INP_ALL iC)))&&((((chkTr (unpackSw 0x4135964d7df4d31c745e41d3dc39b) tO oy aj bn)&&(chkTr (unpackSw 0x610619e1da21b25c2992dd31241249859861d71e7a48a4) EA AY INP_ALL eB))&&(chkTr (unpackSw 0x31e3d838c34642449c50a4c45a268764171f1c32a1120) rJ EA INP_ALL iD))&&(chkTr (unpackSw 0xa116406001f0e2123) rn rJ INP_ALL iE)))&&((((chkTr (unpackSw 0x5094c848b5ca58754c6a166062376271f6e43833423054444013c6) qG rn INP_ALL eF)&&(chkTr (unpackSw 0x1d41932d8297256215) tP qG INP_ALL eG))&&(chkTr (unpackSw 0x35940738145f3d34da5885024995e055a65d70b6856077636c81e328c20619f2e42600451061610e17e38e2) vT uE ah cl))&&(chkTr (unpackSw ov) pM vT ah eH))))&&(((((((eH.all (fun a=>ah.contains a))&&(checkNodeS my sI sJ lV 32 32 8 iF))&&(checkNodeS my sI sJ lV 32 32 8 ez))&&(chkTr (unpackSw 0x25020f2911ce2d218d) AW qw INP_ALL c6))&&((((chkTr (unpackSw 0x35941a39b31d45e3dc4d359365d7191c72870411017df89f) 755159085 Er INP_ALL iG)&&(checkNodeS my sI sJ lV nq 562436258 8 iH))&&(checkNodeS my sI sJ lV 32 33 8 iI))&&(chkTr (unpackSw vv) 218157069 qT INP_ALL dF)))&&((((checkNodeS my sI sJ lV lK vL 8 iJ)&&(oU.all (fun r=>[lU,nv,lJ,lK].contains r)))&&(INP_ALL.all (fun a=>a==lK||aj.contains a)))&&(m4.all (fun r=>ua.contains r))))&&((((checkNodeS lO n6 n7 lE ms 2375679355043 11 iK)&&(aj.all (fun a=>a==mm||ao.contains a)))&&(aj.all (fun a=>a==mu||aZ.contains a)))&&(chkTr (unpackSw 0x35a45e39b0c13d96cd85f55324741d) so rm ah eI))))&&(((((((eI.all (fun a=>ai.contains a))&&(chkTr (unpackSw td) sO qt af bT))&&(chkTr (unpackSw 0x6d368164d70775f0d801f08605210c1645184d058a5e220c1d12e38247cf392) 53435633713 sO ah eJ))&&(eJ.all (fun a=>af.contains a)))&&((((chkTr (unpackSw 0xd52576d33d485810970740888c04f64d7d268180675f) sp Ey INP_ALL iL)&&(chkTr (unpackSw 0x49918d59a10271428e4088a051b20f5de2d255c250) 798723 rG ah bQ))&&(chkTr (unpackSw 0xd04f1c93434d565b7e10d0111152) AZ 798723 ah cL))&&(cL.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x4df3537cd0416591c750d39f8130816992075643d88520c66de24c5d24645a3423) vU tM INP_ALL eD)&&(chkTr (unpackSw 0x1c21812c624439169d82320508b517) vV vU INP_ALL iM))&&(chkTr (unpackSw 0x4435065c7e24d61ca) 61203517497 vV INP_ALL de))&&(checkNodeS lO n6 n7 lE ms 2515283097825 11 iN)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Cy:X AY INP_ALL 6:=O (G (G (G ph))) (E zU (E zV (E wu J))) (by decide +kernel)
+lemma Cz:X vQ INP_ALL 6:=U _ (H (G (G ph))) (Y 1742 Cy)
+lemma wJ:X sl INP_ALL 6:=U _ (F (G (G ph))) (Y 1898 Cz)
+lemma Ic:T mv INP_ALL 8 mn:=N (I (G (G ph))) (E ud (E uu (E ut (E xf (E wJ J))))) (by decide +kernel)
+lemma Ie:T mv INP_ALL 8 []:=B lU (H (H (G pf))) Ib Ic
+lemma wK:X mv INP_ALL 8:=subRefuteFrom_of_rootFree Ie
+lemma CA:X qa INP_ALL 8:=U _ (G (H (G ph))) (Y 2907 wK)
+lemma zW:X sn INP_ALL 8:=U _ (H (H (G ph))) (Y 2938 CA)
+lemma zX:X vR INP_ALL 8:=U _ (F (H (G ph))) (Y 1914 zW)
+lemma xO:X rm INP_ALL 8:=U _ (I (H (G ph))) (Y 3879 zX)
+lemma wN:X pG INP_ALL 8:=U _ (G (F (G ph))) (Y 3885 xO)
+lemma zZ:X 187245 INP_ALL 6:=U _ (H (F (G ph))) (Y 2969 xD)
+lemma CB:X tM INP_ALL 6:=U _ (F (F (G ph))) (Y 3283 zz)
+lemma zY:X 3933135 INP_ALL 6:=U _ (I (F (G ph))) (Y 1002 CB)
+lemma xP:X 62415 INP_ALL 6:=U _ (G (I (G ph))) (Y 971 zY)
+lemma z3:X 162279 INP_ALL 6:=U _ (H (I (G ph))) (Y 967 xP)
+lemma xQ:X tN ah 6:=U _ (F (I (G ph))) (Z (F (H (I pb))) ze)
+lemma xR:X uE ah 6:=U _ (I (I (G ph))) (Z (G (G (H ph))) xQ)
+lemma If:T sX ah 8 []:=N (H (G (H ph))) (E (Y 4031 zZ) (E (Y 4031 xP) (E (Y 4031 z3) (E xR J)))) (by decide +kernel)
+lemma Ig:T sX INP_ALL 8 mq:=N (F (G (H ph))) (E wz J) (by decide +kernel)
+lemma Ih:T sX INP_ALL 8 []:=B lJ (I (G (H ph))) If Ig
+lemma CC:X sX INP_ALL 8:=subRefuteFrom_of_rootFree Ih
+lemma CD:X Ey INP_ALL 8:=U _ (G (H (H ph))) (Y 3015 CC)
+lemma wL:X 721423083 INP_ALL 6:=U _ (H (H (H ph))) (Y 2969 xD)
+lemma CE:X Ez INP_ALL 9:=O (F (H (H ph))) (E CD (E wK (E wL (E xD (E zY (E wC J)))))) (by decide +kernel)
+lemma Is:X 57811619893 INP_ALL 9:=U _ (I (H (H ph))) (Y 3035 CE)
+lemma It:X tO aj 9:=U _ (G (F (H ph))) (Z (G (H (G pd))) xv)
+lemma z4:X EA INP_ALL 6:=U _ (H (F (H ph))) (Y 1742 Cy)
+lemma ux:X rJ INP_ALL 6:=U _ (F (F (H ph))) (Y 2780 z4)
+lemma wM:X rn INP_ALL 6:=U _ (I (F (H ph))) (Y 2653 ux)
+lemma CF:X qG INP_ALL 6:=U _ (G (I (H ph))) (Y 2684 wM)
+lemma uy:X tP INP_ALL 6:=U _ (H (I (H ph))) (Y 3635 CF)
+lemma CG:X vT ah 7:=U _ (F (I (H ph))) (Z (H (G (F o6))) yE)
+lemma CH:X pM ah 7:=U _ (I (I (H ph))) (Z (G (G (F ph))) CG)
+lemma Ip:T my ah 8 []:=N (H (G (F ph))) (E CH J) (by decide +kernel)
+lemma In:T my aj 8 mq:=N (F (G (F ph))) (E xJ J) (by decide +kernel)
+lemma CI:X AW INP_ALL 5:=U _ (I (G (F ph))) (Y 843 xf)
+lemma CJ:X 755159085 INP_ALL 6:=U _ (G (H (F ph))) (Y 2965 B5)
+lemma Il:T my ad 8 m4:=N (H (H (F ph))) (E (Y 4091 u4) (E (Y 4091 CI) (E (Y 4091 CJ) (E (Y 4091 ux) (E ze J))))) (by decide +kernel)
+lemma Ij:T my ai 8 qj:=N (F (H (F ph))) (E vd J) (by decide +kernel)
+lemma Ii:X 218157069 INP_ALL 5:=U _ (I (H (F ph))) (Y 851 yJ)
+lemma Ik:T my INP_ALL 8 oU:=N (G (F (F ph))) (E uu (E u4 (E Ii (E ut (E CJ (E ux J)))))) (by decide +kernel)
+lemma Im:T my INP_ALL 8 qj:=B lU (H (H (G pf))) Ij (rootFree_reqMono (H (F (F ph))) Ik)
+lemma Io:T my INP_ALL 8 m4:=B nv (G (G (F pe))) Il Im
+lemma Iq:T my INP_ALL 8 mq:=B lK (F (F (F ph))) In (rootFree_reqMono (I (F (F ph))) Io)
+lemma Ir:T my INP_ALL 8 []:=B lJ (I (G (H ph))) Ip Iq
+lemma uz:X my INP_ALL 8:=subRefuteFrom_of_rootFree Ir
+lemma Iv:T lO aj 11 sU:=N (G (I (F ph))) (E Cx (E (Y 2047 wN) (E (Y 2047 xO) (E (Y 2047 Is) (E It (E (Y 2047 uy) (E (Y 2047 uz) J))))))) (by decide +kernel)
+lemma Ix:T lO aj 11 ru:=B mm (H (I (F ph))) Iu Iv
+lemma I8:T lO aj 11 mn:=B mu (F (I (F ph))) Iw Ix
+lemma wP:X so ah 9:=U _ (I (I (F ph))) (Z (G (G (I ph))) Cv)
+lemma Iy:X sO af 7:=U _ (H (G (I ph))) (Z (F (H (F pd))) xA)
+lemma Iz:X 53435633713 ah 7:=U _ (F (G (I ph))) (Z (I (G (I ph))) Iy)
+lemma CM:X sp INP_ALL 8:=U _ (G (H (I ph))) (Y 3027 CD)
+lemma wO:X 798723 ah 4:=U _ (H (H (I ph))) (Z (I (G (F pb))) y9)
+lemma xS:X AZ ah 4:=U _ (F (H (I ph))) (Z (I (H (I ph))) wO)
+lemma CK:X vU INP_ALL 6:=U _ (G (F (I ph))) (Y 1002 CB)
+lemma CL:X vV INP_ALL 6:=U _ (H (F (I ph))) (Y 2534 CK)
+lemma IA:X 61203517497 INP_ALL 6:=U _ (F (F (I ph))) (Y 3301 CL)
+lemma I6:T lO ah 11 lS:=N (I (F (I ph))) (E wP (E CG (E Iz (E CH (E (Y 4031 CM) (E xS (E (Y 4031 IA) J))))))) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pj:((((((((((chkTr (unpackSw 0x35964d7df1c70414d345b74f8e12c91435d53dc41d) ro oy ar bn)&&(checkNodeS lO n6 n7 lE pv uJ 11 iO))&&(checkNodeS rp 10000355353 21632417796 lF 32 32 10 cM))&&(aB.all (fun a=>ad.contains a)))&&((((chkTr (unpackSw 0x85f5530c16d92473cd) py sf INP_ALL c7)&&(checkNodeS qx 1134937 6587908 lB 32 33 8 iP))&&(chkTr (unpackSw 0x29320d2d91c125f7186926466e44153433e14c55630e0) 5592405 s8 INP_ALL eh))&&(checkNodeS qx 1134937 6587908 lB pv 2147 8 iQ)))&&((((chkTr (unpackSw 0x2052dd1e31912576866646126d838135f3d35044e2061) qx qx ah eK)&&(eK.all (fun a=>ad.contains a)))&&(chkTr (unpackSw te) tv qx ag eL))&&(eL.all (fun a=>ah.contains a))))&&((((checkNodeS rp 10000355353 21632417796 lF ms 2304830220450 10 iR)&&(checkNodeS lO n6 n7 lE 32 32 11 iS))&&(checkNodeS lO n6 n7 lE 32 33 11 cM))&&(chkTr (unpackSw 0x44d5d374760c6ca68964870b1418df) 9320640 oq ad a3)))&&(((((((chkTr (unpackSw qf) uF qR ad bt)&&(chkTr (unpackSw qg) 212211 qt ad bT))&&(checkNodeS vW 725203 12856352 lB nq 562702498 9 iT))&&(chkTr (unpackSw 0x3434013823054443c64d55935d664970768860b74a6cc7e189f8e2) tv vW al cN))&&((((cN.all (fun a=>ad.contains a))&&(checkNodeS lO n6 n7 lE 32 33 11 iU))&&(chkTr (unpackSw mS) oS my INP_ALL cO))&&(checkNodeS lO n6 n7 lE nq 613558435 11 iV)))&&((((chkTr (unpackSw qe) ro mL INP_ALL eM)&&(chkTr (unpackSw 0x39282420c51869e086) tO ro INP_ALL iW))&&(chkTr (unpackSw vo) 60144451640 tP INP_ALL eN))&&(chkTr (unpackSw qH) sk rn INP_ALL eF)))&&((((chkTr (unpackSw vX) rl tP INP_ALL eN)&&(checkNodeS 62174761017 10469183513 51705577504 l5 ms 2373548910752 9 iX))&&(chkTr (unpackSw qH) 31632773120 oS INP_ALL iY))&&(chkTr (unpackSw qe) qA p4 INP_ALL en))))&&(((((((chkTr (unpackSw 0x28c5981068a471e4121cc4d80467e465e352) vY qA INP_ALL iZ)&&(chkTr (unpackSw ov) tk vY INP_ALL i0))&&(chkTr (unpackSw yj) n3 tI INP_ALL ec))&&(chkTr (unpackSw 0x85f0c13cd5532476d9) tQ px INP_ALL i1))&&((((checkNodeS lO n6 n7 lE sq 0x9659658e38e28a28a1 11 i2)&&(mE.all (fun r=>[mm,63,nv,mu,lJ,l9,lU,lZ,lK].contains r)))&&(mh.all (fun r=>[mu,63,nv,lJ,l9,lU,lZ,lK].contains r)))&&(mM.all (fun r=>[lZ,lJ,l9,lU,lK].contains r))))&&((((lD.all (fun r=>rx.contains r))&&(lS.all (fun r=>pR.contains r)))&&(checkNodeS lA mX mY lw ms 2374656739621 14 i3))&&(checkNodeS 956305017 805306457 150998560 lA 32 32 8 dc)))&&((((checkNodeS m8 10468982873 51690606112 lV lK 40358525026 10 i4)&&(chkTr (unpackSw 0x5640df6e12633e04866031853027552d74547094087e14d504365b1c935b68f) oz m8 aG bW))&&(bW.all (fun a=>ao.contains a)))&&(chkKill oz 10 14 aG))))&&(((((((chkTr (unpackSw 0x1d42152d81962972537a200431061c) tQ ou ae aQ)&&(chkTr (unpackSw sg) 5506389 qw INP_ALL c6))&&(checkNodeS oz 9664725337 21481391620 lV nj 9058466 9 i5))&&(aq.all (fun a=>ae.contains a)))&&((((chkTr (unpackSw 0x3484143823084603da4ca59650449a5e255c64b71c68560a7631c72012df0411041617df8a2) my oz aw eO)&&(eO.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x24c5580d285e6e43c628759310d89971f4011c94d504f7db661343) nJ my aD eP))&&(eP.all (fun a=>aw.contains a))))&&((((chkTr (unpackSw 0x5dd4a34d150b5458d97cd80784170b75b60764f6896c32c91d224644f3c2143) 24702185472 tJ ag cD)&&(chkTr (unpackSw nl) q7 qo INP_ALL bF))&&(checkNodeS rq 3591983104 21496078336 mo nq 596527201 9 i6))&&(aq.all (fun a=>ag.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma CN:X ro ar 9:=U _ (G (G (G pj))) (Z (G (H (G pd))) xv)
+lemma I4:T lO ar 11 lI:=N (H (G (G pj))) (E CN (E xg J)) (by decide +kernel)
+lemma IH:T rp aB 10 []:=N (F (G (G pj))) (E (Z (I (G (G pj))) wB) J) (by decide +kernel)
+lemma uR:X py INP_ALL 7:=U _ (G (H (G pj))) (Y 1849 uw)
+lemma IC:T qx aC 8 []:=N (H (H (G pj))) (E BU J) (by decide +kernel)
+lemma IB:X 5592405 INP_ALL 6:=U _ (F (H (G pj))) (Y 1486 zy)
+lemma IE:T qx ad 8 mq:=N (I (H (G pj))) (E zg (E (Y 4091 IB) J)) (by decide +kernel)
+lemma IF:T qx ad 8 []:=B lJ (G (H (G pc))) IC IE
+lemma IG:X qx ad 8:=subRefuteFrom_of_rootFree IF
+lemma CO:X qx ah 8:=U _ (G (F (G pj))) (Z (H (F (G pj))) IG)
+lemma CP:X tv ag 8:=U _ (F (F (G pj))) (Z (I (F (G pj))) CO)
+lemma II:T rp ag 10 rE:=N (G (I (G pj))) (E (Y 3071 uR) (E (Y 3071 uw) (E (Y 3071 vb) (E Cl (E xK (E BT (E CP J))))))) (by decide +kernel)
+lemma IJ:T rp ag 10 []:=B nv (H (G (F pf))) IH II
+lemma IK:X rp ag 10:=subRefuteFrom_of_rootFree IJ
+lemma I2:T lO ag 11 lD:=N (H (I (G pj))) (E IK J) (by decide +kernel)
+lemma I0:T lO ad 11 mM:=N (F (I (G pj))) (E wB J) (by decide +kernel)
+lemma IL:X 9320640 ad 6:=U _ (I (I (G pj))) (Z (H (F (F o7))) wk)
+lemma IM:X uF ad 6:=U _ (G (G (H pj))) (Z (I (F (F o7))) wl)
+lemma CQ:X 212211 ad 7:=U _ (H (G (H pj))) (Z (F (H (F pd))) xA)
+lemma CR:X vW ad 9:=O (F (G (H pj))) (E Ca (E zF (E IL (E IM (E CQ J))))) (by decide +kernel)
+lemma z5:X tv al 9:=U _ (I (G (H pj))) (Z (G (H (H pj))) CR)
+lemma IY:T lO al 11 m9:=N (H (H (H pj))) (E z5 J) (by decide +kernel)
+lemma IW:T lO ap 11 m5:=N (F (I (G pj))) (E yV J) (by decide +kernel)
+lemma z6:X oS INP_ALL 8:=U _ (F (H (H pj))) (Y 2909 uz)
+lemma IU:T lO af 11 mh:=N (I (H (H pj))) (E (Y 4079 uR) (E (Y 4079 uz) (E (Y 4079 z6) (E zS (E zT J))))) (by decide +kernel)
+lemma IN:X ro INP_ALL 8:=U _ (G (F (H pj))) (Y 1973 zL)
+lemma xT:X tO INP_ALL 8:=U _ (H (F (H pj))) (Y 1909 IN)
+lemma CS:X 60144451640 INP_ALL 6:=U _ (F (F (H pj))) (Y 3641 uy)
+lemma IP:X sk INP_ALL 6:=U _ (I (F (H pj))) (Y 2684 wM)
+lemma z7:X rl INP_ALL 6:=U _ (G (I (H pj))) (Y 3641 uy)
+lemma CT:X 62174761017 INP_ALL 9:=O (H (I (H pj))) (E xT (E wM (E uy (E CS (E IP (E z7 (E ux J))))))) (by decide +kernel)
+lemma CU:X 31632773120 INP_ALL 8:=U _ (F (I (H pj))) (Y 2940 z6)
+lemma IQ:X qA INP_ALL 5:=U _ (I (I (H pj))) (Y 1716 zJ)
+lemma IR:X vY INP_ALL 5:=U _ (G (G (F pj))) (Y 1652 IQ)
+lemma CV:X tk INP_ALL 5:=U _ (H (G (F pj))) (Y 2676 IR)
+lemma IS:X n3 INP_ALL 5:=U _ (F (G (F pj))) (Y 1393 zq)
+lemma IT:X tQ INP_ALL 5:=U _ (I (G (F pj))) (Y 1833 BB)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma IV:T lO INP_ALL 11 mE:=N (G (H (F pj))) (E CT (E CU (E xT (E uz (E z6 (E uw (E uR (E vb (E CV (E IS (E IT (E zq J)))))))))))) (by decide +kernel)
+lemma IX:T lO INP_ALL 11 mh:=B mm (I (G (F pe))) IU (rootFree_reqMono (H (H (F pj))) IV)
+lemma IZ:T lO INP_ALL 11 m5:=B mu (H (G (G pf))) IW (rootFree_reqMono (F (H (F pj))) IX)
+lemma I1:T lO INP_ALL 11 m9:=B 63 (F (G (F pe))) IY IZ
+lemma I3:T lO INP_ALL 11 mM:=B nv (G (G (F pe))) I0 I1
+lemma I5:T lO INP_ALL 11 lD:=B lZ (I (H (G pf))) I2 (rootFree_reqMono (I (H (F pj))) I3)
+lemma I7:T lO INP_ALL 11 lI:=B l9 (F (H (G pf))) I4 (rootFree_reqMono (G (F (F pj))) I5)
+lemma I9:T lO INP_ALL 11 lS:=B lJ (I (G (H ph))) I6 I7
+lemma Jb:T lO INP_ALL 11 mn:=B lK (F (F (F ph))) I8 (rootFree_reqMono (H (F (F pj))) I9)
+lemma Jc:T lO INP_ALL 11 []:=B lU (H (H (G pf))) Ja Jb
+lemma z8:X lO INP_ALL 11:=subRefuteFrom_of_rootFree Jc
+lemma RC:T lA af 14 nS:=N (F (F (F pj))) (E xx (E Jd (E CW (E CX (E zR (E (Y 4079 xI) (E (Y 4079 z8) J))))))) (by decide +kernel)
+lemma Je:X 956305017 ao 8:=O (I (F (F pj))) (E wq J) (by decide +kernel)
+lemma z9:X m8 ao 10:=O (G (I (F pj))) (E xc (E Je (E (Z (G (I (G o7))) zS) (E (Z (G (I (G o7))) zT) (E (Z (F (H (F o7))) Bk) (E (Z (G (I (G o7))) Bp) J)))))) (by decide +kernel)
+lemma Jf:X oz aG 10:=U _ (H (I (F pj))) (Z (F (I (F pj))) z9)
+lemma RD:T lA aG 14 [63,rX,nv,mm,mu,lJ,mx,lU,lZ,lK]:=killP (I (I (F pj))) Jf
+lemma wQ:X tQ ae 6:=U _ (G (G (I pj))) (Z (H (I (H o8))) u2)
+lemma Aa:X 5506389 INP_ALL 5:=U _ (H (G (I pj))) (Y 843 xf)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma CY:X oz aq 9:=O (F (G (I pj))) (E (Z (I (G (I pj))) uM) (E (Z (I (G (I pj))) wQ) (E (Y 3063 Aa) (E (Y 3063 Cz) J)))) (by decide +kernel)
+lemma xU:X my aw 9:=U _ (G (H (I pj))) (Z (H (H (I pj))) CY)
+lemma x8:X nJ aD 9:=U _ (F (H (I pj))) (Z (I (H (I pj))) xU)
+lemma xV:X 24702185472 ag 7:=U _ (G (F (I pj))) (Z (H (F (G pe))) zD)
+lemma CZ:X q7 INP_ALL 5:=U _ (H (F (I pj))) (Y 2393 ut)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Jg:X rq aq 9:=O (F (F (I pj))) (E (Z (I (F (I pj))) xV) (E (Z (I (G (I pj))) zD) (E (Z (I (G (I pj))) xj) (E (Y 3063 CZ) (E (Y 3063 yH) J))))) (by decide +kernel)
+abbrev Ac:List St:=(Rq mI rL jb ae oG l3 oJ 0x8e49259618a2 10).flatMap (kidsL mI l3 oJ 9)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Jo:(Rq mI rL jb ae oG l3 oJ 0x8e49259618a2 10).all (fun s=>!isGoalW rL s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Jn:(Ac.take 24).all (Fn mI rL sr l3 oJ 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Jm:(Ac.drop 24).all (Fn mI rL sr l3 oJ 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pk:((((((((((chkTr (unpackSw nl) o1 rq aD eQ)&&(eQ.all (fun a=>aq.contains a)))&&(chkTr (unpackSw 0x54a50858b4c95cc48725c21a29d1db2de1990d008e11104f15200d69a820) A0 rF aG bM))&&(checkNodeS mI rL sr l3 32 34 10 i7))&&((((chkTr (unpackSw 0x2560e229712319301f1d40602d81642150a1) ss sL ai eR)&&(eR.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x8415530df6d92473cd8c68857c2803) qo ss ah eS))&&(eS.all (fun a=>ai.contains a))))&&((((chkTr (unpackSw 0x70480890ca10b14c) 798912 798723 ah cL)&&(checkNodeS mI rL sr l3 ms 2373600024931 10 i8))&&(ay.all (fun a=>ah.contains a)))&&(ay.all (fun a=>ae.contains a))))&&((((chkTr (unpackSw td) os mH af cH)&&(chkTr (unpackSw 0x6876d371f74164d50a5a25c44d02a12c31cf124052420) os os ah bk))&&(bk.all (fun a=>af.contains a)))&&(checkNodeS mI rL sr l3 32 32 10 a1)))&&(((((((ah.all (fun a=>a==mV||ay.contains a))&&(chkTr (unpackSw 0x68f6506d175270d60e3513cd0440c51012151d62572d82931944d75537e286389f) qF qV ad bj))&&(chkTr (unpackSw 0x4543023c839a42048654c51e5a474c6046ca68a6487221832492a10c311f861) tr qF an bX))&&(bX.all (fun a=>ad.contains a)))&&((((checkNodeS mI rL sr l3 32 33 10 i9)&&(checkNodeS mI rL sr l3 32 32 10 ja))&&(chkTr (unpackSw 0x6956136d671775865420f18d2502912d21ce) AZ t0 ae bx))&&(chkTr (unpackSw 0x3953144173d64583531880027a061a) s9 s9 ae bJ)))&&((((checkNodeS mI rL sr l3 oJ 0x8e49259618a2 10 jb)&&(ae.all (fun a=>a==lK||aD.contains a)))&&(oG.all (fun r=>[lK,lJ,mx,l9].contains r)))&&(og.all (fun r=>[mx,lJ,l9].contains r))))&&((((ae.all (fun a=>a==lJ||ay.contains a))&&(chkTr (unpackSw mS) vZ mI ae bY))&&(bY.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x2d819661c7a200448a3101d4297215) tR so ai cK))))&&(((((((cK.all (fun a=>ah.contains a))&&(checkNodeS lH nt nu lz pv uJ 11 jc))&&(chkTr (unpackSw tb) tq qs ae a4))&&(chkTr (unpackSw 0x61c1d41962d82972532157d47938d8897856815004496310) un qG INP_ALL eG))&&((((chkTr (unpackSw sg) 13897077 sl INP_ALL bo)&&(checkNodeS EB 873464145 29625380 lV nj 8788128 8 jd))&&(chkTr (unpackSw 0xe201f0a1060123164) 48330181440 sl INP_ALL bo))&&(checkNodeS su 9664725337 55849520676 lx nj 9054370 9 je)))&&((((chkTr (unpackSw l8) sv su aj eT)&&(eT.all (fun a=>ae.contains a)))&&(checkNodeS lH nt nu lz lK 40290887842 11 jf))&&(aD.all (fun a=>ae.contains a))))&&((((aD.all (fun a=>aj.contains a))&&(chkTr (unpackSw 0x40839a3204543c258c51e4a45467096216c31a32450601230a101f1640df7a2) rh py az bI))&&(checkNodeS lH nt nu lz 32 34 11 jg))&&(checkNodeS lH nt nu lz 32 33 11 eU))))&&(((((((checkNodeS lH nt nu lz 32 35 11 dc)&&(checkNodeS lH nt nu lz 32 33 11 jh))&&(aZ.all (fun a=>ap.contains a)))&&(chkTr (unpackSw 0x8a410641259828c71e82408639251820c69e) pX qE aj cP))&&((((cP.all (fun a=>ag.contains a))&&(chkTr (unpackSw ov) o0 pX aj cP))&&(cP.all (fun a=>aj.contains a)))&&(chkTr (unpackSw 0x80c85879e8867d225519b2831cf49c5844d001d05164d) qV oP aj eV)))&&((((eV.all (fun a=>ap.contains a))&&(chkTr (unpackSw vO) tR pG INP_ALL eW))&&(chkTr (unpackSw vX) so pG INP_ALL eW))&&(checkNodeS lH nt nu lz lK 40307931428 11 ji)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma C3:X o1 aD 9:=U _ (G (G (G pk))) (Z (H (G (G pk))) Jg)
+lemma Jh:X A0 aG 7:=U _ (F (G (G pk))) (Z (G (F (I pa))) xl)
+lemma Jw:T mI aG 10 []:=N (I (G (G pk))) (E Jh J) (by decide +kernel)
+lemma C0:X ss ai 6:=U _ (G (H (G pk))) (Z (H (H (G pk))) Cp)
+lemma C1:X qo ah 6:=U _ (F (H (G pk))) (Z (I (H (G pk))) C0)
+lemma Ab:X 798912 ah 4:=U _ (G (F (G pk))) (Z (I (H (I ph))) wO)
+lemma Ji:T mI ay 10 []:=N (H (F (G pk))) (E (Z (F (F (G pk))) C1) (E (Z (F (F (G pk))) wO) (E (Y 4023 xG) (E (Z (F (F (G pk))) Ab) (E (Z (F (F (G pk))) xS) (E (Z (I (F (G pk))) zE) (E (Z (I (F (G pk))) wD) J))))))) (by decide +kernel)
+lemma uS:X os af 9:=U _ (G (I (G pk))) (Z (G (I (H pg))) Cs)
+lemma wR:X os ah 9:=U _ (H (I (G pk))) (Z (F (I (G pk))) uS)
+lemma Jj:T mI ah 10 nR:=N (I (I (G pk))) (E wR J) (by decide +kernel)
+lemma Jk:T mI ah 10 []:=B mV (G (G (H pk))) Ji Jj
+lemma Jl:X mI ah 10:=subRefuteFrom_of_rootFree Jk
+lemma Ju:T mI ay 10 tf:=rootFree_of_subRefuteFrom _ (Z (F (F (G pk))) Jl)
+lemma xW:X qF ad 8:=U _ (H (G (H pk))) (Z (H (G (H pc))) xr)
+lemma C2:X tr an 8:=U _ (F (G (H pk))) (Z (I (G (H pk))) xW)
+lemma Js:T mI aR 10 rM:=N (G (H (H pk))) (E (Z (G (F (H pc))) C2) J) (by decide +kernel)
+lemma Jq:T mI aD 10 og:=N (H (H (H pk))) (E C3 J) (by decide +kernel)
+lemma Ad:X AZ ae 4:=U _ (F (H (H pk))) (Z (F (G (I o8))) wp)
+lemma Jp:X s9 ae 4:=U _ (I (H (H pk))) (Z (H (I (H pa))) xk)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Jr:T mI ae 10 oG:=N (G (F (H pk))) (E wD (E zE (E (Y 4087 xG) (E Ad (E Jp (E (Y 4087 uv) (E (Y 4087 Bw) (E (Y 4087 wC) J)))))))) (expandR mI rL sr l3 oJ 7 (Rq mI rL jb ae oG l3 oJ 0x8e49259618a2 10) Jo (all_first Ac (Fn mI rL sr l3 oJ 9) 24 Jn Jm))
+lemma Jt:T mI ae 10 og:=B lK (H (F (H pk))) Jq (rootFree_reqMono (F (F (H pk))) Jr)
+lemma Jv:T mI ae 10 rM:=B mx (G (F (F pc))) Js (rootFree_reqMono (I (F (H pk))) Jt)
+lemma Jx:T mI ae 10 tf:=B lJ (G (I (H pk))) Ju Jv
+lemma Jy:T mI ae 10 []:=B l9 (G (H (F pc))) Jw Jx
+lemma xX:X mI ae 10:=subRefuteFrom_of_rootFree Jy
+lemma Aj:X vZ ae 10:=U _ (H (I (H pk))) (Z (F (I (H pk))) xX)
+lemma C4:X tR ai 9:=U _ (I (I (H pk))) (Z (G (G (F pk))) wP)
+lemma J3:T lH ai 11 []:=N (H (G (F pk))) (E C4 (E xN J)) (by decide +kernel)
+lemma xY:X tq ae 7:=U _ (F (G (F pk))) (Z (G (H (I o9))) uO)
+lemma C5:X un INP_ALL 6:=U _ (I (G (F pk))) (Y 3635 CF)
+lemma C6:X 13897077 INP_ALL 6:=U _ (G (H (F pk))) (Y 2891 wJ)
+lemma C9:X EB ae 8:=O (H (H (F pk))) (E xY (E (Y 4087 ut) (E (Y 4087 C5) (E (Y 4087 C6) J)))) (by decide +kernel)
+lemma C7:X 48330181440 INP_ALL 6:=U _ (F (H (F pk))) (Y 2891 wJ)
+lemma C8:X su ae 9:=O (I (H (F pk))) (E uM (E wQ (E (Y 4087 C7) (E (Y 4087 wJ) J)))) (by decide +kernel)
+lemma Da:X sv aj 9:=U _ (G (F (F pk))) (Z (H (F (F pk))) C8)
+lemma JJ:T lH aD 11 mn:=N (F (F (F pk))) (E (Y 2039 CA) (E (Y 2039 wN) (E (Z (I (F (F pk))) C9) (E (Z (I (F (F pk))) C8) (E (Z (G (I (F pk))) Da) (E (Y 2039 ut) J)))))) (by decide +kernel)
+lemma Jz:X rh az 8:=U _ (H (I (F pk))) (Z (H (I (F o9))) uN)
+lemma JH:T lH az 11 rY:=N (F (I (F pk))) (E Jz J) (by decide +kernel)
+lemma JF:T lH aI 11 q0:=N (I (I (F pk))) (E (Z (G (F (I o8))) xM) J) (by decide +kernel)
+lemma JD:T lH ao 11 qI:=N (G (G (I pk))) (E wq J) (by decide +kernel)
+lemma JB:T lH aZ 11 ny:=N (H (G (I pk))) (E (Z (F (G (I pk))) Cu) J) (by decide +kernel)
+lemma Ae:X pX aj 6:=U _ (I (G (I pk))) (Z (G (H (I pk))) u9)
+lemma Db:X o0 aj 6:=U _ (H (H (I pk))) (Z (F (H (I pk))) Ae)
+lemma Af:X qV aj 7:=U _ (I (H (I pk))) (Z (G (F (I pk))) BG)
+lemma Dc:X tR INP_ALL 8:=U _ (H (F (I pk))) (Y 3897 wN)
+lemma JA:X so INP_ALL 8:=U _ (F (F (I pk))) (Y 3897 wN)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma JC:T lH aj 11 n2:=N (I (F (I pk))) (E Ae (E Db (E Af (E (Y 2047 Dc) (E (Y 2047 JA) (E (Y 2047 uu) J)))))) (by decide +kernel)
+abbrev Ak:List St:=(Rt pI 10000355648 jw aq l5 ms 2305937250467 10).flatMap (kidsL pI l5 ms 9)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kb:(Rt pI 10000355648 jw aq l5 ms 2305937250467 10).all (fun s=>!isGoalW 10000355648 s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ka:(Ak.take 15).all (Fn pI 10000355648 21632419328 l5 ms 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma J9:(Ak.drop 15).all (Fn pI 10000355648 21632419328 l5 ms 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pl:((((((((((n2.all (fun r=>[mu,63,rX,mV,mm,lU].contains r))&&(ny.all (fun r=>[mm,63,rX,mV,lU].contains r)))&&(aj.all (fun a=>a==63||aI.contains a)))&&(aj.all (fun a=>a==rX||az.contains a)))&&((((aj.all (fun a=>a==mV||aD.contains a))&&(checkNodeS lH nt nu lz pv 2146 11 jj))&&(checkNodeS qJ 10000269657 21632386564 l5 32 33 10 cQ))&&(checkNodeS qJ 10000269657 21632386564 l5 32 32 10 eX)))&&((((ag.all (fun a=>a==mV||aq.contains a))&&(checkNodeS lH nt nu lz 32 32 11 jk))&&(chkTr (unpackSw nl) sn mv ap bV))&&(checkNodeS lH nt nu lz 32 33 11 jl)))&&((((checkNodeS lH nt nu lz 32 34 11 eY)&&(chkTr (unpackSw se) pE lM ak bR))&&(chkTr (unpackSw qg) tK pE ak bR))&&(bR.all (fun a=>ak.contains a))))&&(((((((checkNodeS lH nt nu lz 32 33 11 eX)&&(checkNodeS lH nt nu lz nq 596781346 11 jm))&&(chkTr (unpackSw 0x3434013823054443c64c958750848b5ca54c66171f6a06237626e4) pH my INP_ALL cO))&&(chkTr (unpackSw 0x7a018800241d31a3dc35939b45e494) m8 pH INP_ALL eZ))&&((((chkTr (unpackSw ri) oz m8 INP_ALL jn)&&(chkTr (unpackSw pD) qB rh INP_ALL d1))&&(chkTr (unpackSw v0) pV tH INP_ALL eb))&&(chkTr (unpackSw qd) oZ pV INP_ALL jo)))&&((((chkTr (unpackSw q1) qE oN INP_ALL bE)&&(checkNodeS lH nt nu lz 0x20820820820820820820 0x259659658e38e38e38a2 11 jp))&&(mW.all (fun r=>[mV,63,rX,mu,lJ,lU,lZ,lK].contains r)))&&(INP_ALL.all (fun a=>a==rX||ak.contains a))))&&((((mz.all (fun r=>[rX,63,mu,lJ,lU,lZ,lK].contains r))&&(lP.all (fun r=>rr.contains r)))&&(checkNodeS tS 9663811648 34370521600 ow 32 33 6 jq))&&(chkTr (unpackSw v0) 10918505 tS ae cR))))&&(((((((cR.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x55851459424c2082880d208e10f05115000d39140e6de69a71a8648208a0) 11451072 sl INP_ALL bo))&&(checkNodeS oh ym t7 lV nq 562960546 8 jr))&&(chkTr (unpackSw oM) qh oh ae e0))&&((((e0.all (fun a=>ae.contains a))&&(chkTr (unpackSw qN) v2 qh ae e1))&&(e1.all (fun a=>ae.contains a)))&&(checkNodeS lA mX mY lw o2 0x9e79259658a3924 14 js)))&&((((checkNodeS EC 605028673 25430052 lA pv 2147 8 jt)&&(chkTr (unpackSw 0x5c35a65b7dd4de1d915645e7558d72d309039b81120d0e23dd6d186355725f02331161d7854971a341d88b) 11980845 EC aG e2))&&(e2.all (fun a=>ao.contains a)))&&(checkNodeS qh 1200457 10783268 lV 32 32 9 ju)))&&((((checkNodeS ml rN rO l5 32 32 10 jv)&&(checkNodeS ED 268505152 157582848 qX 0 0 6 []))&&(chkTr (unpackSw qH) oA v2 ae e3))&&(e3.all (fun a=>ae.contains a)))))&&(((((((checkNodeS pI 10000355648 21632419328 l5 ms 2305937250467 10 jw)&&(checkNodeS pI 10000355648 21632419328 l5 32 32 10 jx))&&(chkTr (unpackSw nl) ml pI aj e4))&&(e4.all (fun a=>ag.contains a)))&&((((checkNodeS 698616425 536870985 161745440 qX 32 32 6 jy)&&(chkTr (unpackSw 0x64868910170729959389f40d1417592c75d38df44d6076ca) 698784320 ED ah e5))&&(e5.all (fun a=>ag.contains a)))&&(checkNodeS 13844532 1261584 12582948 rV 0 0 4 [])))&&((((chkTr (unpackSw 0x40f38d4c25835014855c654471b6992892071010818a181f) 9850917 13844532 ad e6)&&(e6.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x4473d339f3594015ca5224dc58474c6076ca6a464c7062c919f2622211e42831430a3063820) v3 9850917 ah e7))&&(e7.all (fun a=>ad.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma JE:T lH aj 11 ny:=B mu (F (I (F ph))) JB (rootFree_reqMono (G (G (G pl))) JC)
+lemma JG:T lH aj 11 qI:=B mm (H (I (F ph))) JD (rootFree_reqMono (H (G (G pl))) JE)
+lemma JI:T lH aj 11 q0:=B 63 (F (G (G pl))) JF JG
+lemma JK:T lH aj 11 rY:=B rX (I (G (G pl))) JH JI
+lemma J1:T lH aj 11 mn:=B mV (G (H (G pl))) JJ JK
+lemma JZ:T lH ah 11 lS:=N (H (H (G pl))) (E zj (E wP J)) (by decide +kernel)
+lemma JL:T qJ aq 10 []:=N (F (H (G pl))) (E uN J) (by decide +kernel)
+lemma JM:T qJ ag 10 nR:=N (I (H (G pl))) (E Cj J) (by decide +kernel)
+lemma JN:T qJ ag 10 []:=B mV (G (F (G pl))) JL JM
+lemma Dd:X qJ ag 10:=subRefuteFrom_of_rootFree JN
+lemma JX:T lH ag 11 lI:=N (H (F (G pl))) (E Dd J) (by decide +kernel)
+lemma De:X sn ap 9:=U _ (F (F (G pl))) (Z (I (F (F pg))) xM)
+lemma JV:T lH ap 11 lP:=N (I (F (G pl))) (E De J) (by decide +kernel)
+lemma JT:T lH al 11 nz:=N (G (I (G pl))) (E xw J) (by decide +kernel)
+lemma Df:X pE ak 9:=U _ (H (I (G pl))) (Z (F (F (F pc))) uQ)
+lemma Ag:X tK ak 9:=U _ (F (I (G pl))) (Z (I (I (G pl))) Df)
+lemma JR:T lH ak 11 nm:=N (G (G (H pl))) (E Ag J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma JP:T lH ae 11 mz:=N (H (G (H pl))) (E (Y 4087 wK) (E uM (E (Y 4087 zW) (E wQ (E xY J))))) (by decide +kernel)
+lemma wS:X pH INP_ALL 8:=U _ (F (G (H pl))) (Y 2909 uz)
+lemma wT:X m8 INP_ALL 8:=U _ (I (G (H pl))) (Y 3751 wS)
+lemma xZ:X oz INP_ALL 8:=U _ (G (H (H pl))) (Y 3699 wT)
+lemma Dh:X qB INP_ALL 7:=U _ (H (H (H pl))) (Y 2930 va)
+lemma Dg:X pV INP_ALL 5:=U _ (F (H (H pl))) (Y 2418 zp)
+lemma Ah:X oZ INP_ALL 5:=U _ (I (H (H pl))) (Y 2387 Dg)
+lemma JO:X qE INP_ALL 5:=U _ (G (F (H pl))) (Y 1702 yF)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma JQ:T lH INP_ALL 11 mW:=N (H (F (H pl))) (E wT (E xZ (E zO (E uw (E uR (E va (E Dh (E ud (E Aa (E Ah (E JO (E yT (E uu J))))))))))))) (by decide +kernel)
+lemma JS:T lH INP_ALL 11 mz:=B mV (H (H (F pe))) JP (rootFree_reqMono (F (F (H pl))) JQ)
+lemma JU:T lH INP_ALL 11 nm:=B rX (I (F (H pl))) JR (rootFree_reqMono (G (I (H pl))) JS)
+lemma JW:T lH INP_ALL 11 nz:=B 63 (F (G (F pe))) JT JU
+lemma JY:T lH INP_ALL 11 lP:=B mu (H (G (G pf))) JV JW
+lemma J0:T lH INP_ALL 11 lI:=B lZ (I (H (G pf))) JX (rootFree_reqMono (H (I (H pl))) JY)
+lemma J2:T lH INP_ALL 11 lS:=B lJ (I (G (H ph))) JZ J0
+lemma J4:T lH INP_ALL 11 mn:=B lK (F (F (F ph))) J1 (rootFree_reqMono (H (F (F pj))) J2)
+lemma J5:T lH INP_ALL 11 []:=B lU (H (H (G pf))) J3 J4
+lemma x9:X lH INP_ALL 11:=subRefuteFrom_of_rootFree J5
+lemma Di:X tS ae 6:=O (F (I (H pl))) (E (Y 4087 Ce) J) (by decide +kernel)
+lemma Dj:X 10918505 ae 6:=U _ (I (I (H pl))) (Z (G (G (F pl))) Di)
+lemma Dk:X 11451072 INP_ALL 6:=U _ (H (G (F pl))) (Y 2891 wJ)
+lemma Dl:X oh ae 8:=O (F (G (F pl))) (E (Y 4087 xe) (E (Y 4087 uv) (E Dj (E BF (E (Y 4087 Dk) J))))) (by decide +kernel)
+lemma Ai:X qh ae 8:=U _ (I (G (F pl))) (Z (G (H (F pl))) Dl)
+lemma Dm:X v2 ae 8:=U _ (H (H (F pl))) (Z (F (H (F pl))) Ai)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RE:T lA aD 14 om:=N (I (H (F pl))) (E x8 (E C3 (E (Z (I (F (F pk))) Aj) (E (Y 2039 x9) (E (Y 2039 xO) (E (Z (I (F (F pk))) Ai) (E (Z (I (F (F pk))) Dm) (E (Z (G (I (F pk))) Da) (E (Y 2039 uy) (E (Z (G (I (F pk))) Db) J)))))))))) (by decide +kernel)
+lemma J6:X EC ao 8:=O (G (F (F pl))) (E (Z (G (I (G o7))) Cq) (E (Z (G (I (G o7))) uZ) J)) (by decide +kernel)
+lemma J7:X 11980845 aG 8:=U _ (H (F (F pl))) (Z (F (F (F pl))) J6)
+lemma J8:X qh aG 9:=O (I (F (F pl))) (E J7 J) (by decide +kernel)
+lemma KA:T ml aG 10 []:=N (G (I (F pl))) (E J8 J) (by decide +kernel)
+lemma Dn:X ED ag 6:=O (H (I (F pl))) J (by decide +kernel)
+lemma Al:X oA ae 8:=U _ (F (I (F pl))) (Z (I (I (F pl))) Dm)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kc:T pI aq 10 []:=N (G (G (I pl))) (E (Z (I (F (I pj))) u9) (E (Z (I (F (I pj))) xK) (E (Y 3063 zW) (E (Y 3063 CZ) (E (Y 3063 yS) (E (Z (I (F (I pj))) Dn) (E (Z (I (G (I pj))) Al) J))))))) (expandR pI 10000355648 21632419328 l5 ms 7 (Rt pI 10000355648 jw aq l5 ms 2305937250467 10) Kb (all_first Ak (Fn pI 10000355648 21632419328 l5 ms 9) 15 Ka J9))
+lemma Kd:T pI ag 10 nR:=N (H (G (I pl))) (E ww J) (by decide +kernel)
+lemma Ke:T pI ag 10 []:=B mV (G (F (G pl))) Kc Kd
+lemma Do:X pI ag 10:=subRefuteFrom_of_rootFree Ke
+lemma Dp:X ml aj 10:=U _ (F (G (I pl))) (Z (I (G (I pl))) Do)
+lemma Ky:T ml aD 10 tf:=rootFree_of_subRefuteFrom _ (Z (G (I (F pk))) Dp)
+lemma Dq:X 698616425 ah 6:=O (G (H (I pl))) (E (Y 4031 wt) J) (by decide +kernel)
+lemma Kk:X 698784320 ah 6:=U _ (H (H (I pl))) (Z (F (H (I pl))) Dn)
+lemma Kf:X 13844532 ad 4:=O (I (H (I pl))) J (by decide +kernel)
+lemma Kg:X 9850917 ad 4:=U _ (G (F (I pl))) (Z (H (F (I pl))) Kf)
+lemma Kh:X v3 ah 4:=U _ (F (F (I pl))) (Z (I (F (I pl))) Kg)
+abbrev ue:List St:=(Rq ml rN jD ae lD l5 o2 0x9a38e4924961861 10).flatMap (kidsL ml l5 o2 9)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kr:(Rq ml rN jD ae lD l5 o2 0x9a38e4924961861 10).all (fun s=>!isGoalW rN s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kq:(ue.take 9).all (Fn ml rN rO l5 o2 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kp:((ue.drop 9).take 5).all (Fn ml rN rO l5 o2 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ko:((ue.drop 14).take 9).all (Fn ml rN rO l5 o2 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kn:((ue.drop 23).take 22).all (Fn ml rN rO l5 o2 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Km:(ue.drop 45).all (Fn ml rN rO l5 o2 9)=true:=by decide +kernel
+abbrev Ao:List St:=(Rq nc sw jL ae mD lz pL 0x249249238a28a1 11).flatMap (kidsL nc lz pL 10)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KJ:(Rq nc sw jL ae mD lz pL 0x249249238a28a1 11).all (fun s=>!isGoalW sw s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KI:(Ao.take 8).all (Fn nc sw sx lz pL 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KH:(Ao.drop 8).all (Fn nc sw sx lz pL 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pm:((((((((((chkTr (unpackSw 0xe228c59812488671e41201f1cc4d80467e465e3521640a1) 170601 v3 ah e8)&&(e8.all (fun a=>ah.contains a)))&&(checkNodeS oh ym t7 lV nj 9058529 8 jz))&&(chkTr (unpackSw oM) qh oh ah e9))&&((((e9.all (fun a=>ah.contains a))&&(checkNodeS ml rN rO l5 ms 2235053258981 10 jA))&&(checkNodeS ml rN rO l5 32 32 10 fa))&&(chkTr (unpackSw te) EE 6657600 INP_ALL jB)))&&((((chkTr (unpackSw 0x41239259851871e69e28c20c1060868a4824) 698781696 EE INP_ALL jC)&&(checkNodeS ml rN rO l5 o2 0x9a38e4924961861 10 jD))&&(lD.all (fun r=>[lU,lJ,l9,lK].contains r)))&&(nH.all (fun r=>[lK,l9].contains r))))&&((((chkTr (unpackSw nl) pI ml ae fb)&&(fb.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x34b41d38531d4573e34ca59c5044a35d656264870868260b74a6e01c72012e325f06311f0860201620e4822) sQ EB ai fc))&&(fc.all (fun a=>ae.contains a))))&&(((((((chkTr (unpackSw 0x6d30d43d82558576413461c37c574d2cf8d168780b79d) sQ sQ ae fd)&&(fd.all (fun a=>ai.contains a)))&&(chkTr (unpackSw tg) 29451202560 sQ ae fe))&&(fe.all (fun a=>ae.contains a)))&&((((checkNodeS q2 873680921 165969956 lF 32 32 9 jE)&&(checkNodeS q2 873680921 165969956 lF 32 32 9 jF))&&(chkTr (unpackSw 0x55851459324c2082870d208e10d04f1500116e46a071f661762623) 63366475835 q2 INP_ALL jG))&&(checkNodeS nc sw sx lz lK 38194518178 11 jH)))&&((((chkTr (unpackSw vS) nJ pH INP_ALL eZ)&&(checkNodeS nc sw sx lz nq 596789410 11 jI))&&(checkNodeS nc sw sx lz 32 33 11 jJ))&&(chkTr (unpackSw 0x4543023da38842048655e50c5a460468a7222e418526220b1e02a308511f823) 54774411315 vW an cN)))&&((((checkNodeS nc sw sx lz 32 33 11 jK)&&(checkNodeS nc sw sx lz pL 0x249249238a28a1 11 jL))&&(mD.all (fun r=>[mx,lJ,lZ,lK].contains r)))&&(nX.all (fun r=>[lK,lJ,lZ].contains r)))))&&(((((((me.all (fun r=>ry.contains r))&&(checkNodeS lA mX mY lw nq 579750180 14 jM))&&(aw.all (fun a=>ae.contains a)))&&(chkTr (unpackSw 0x8e35d714575d2cb451) 26850203200 tS ae cR))&&((((checkNodeS oA 9664811328 21481424384 lV nj 9066722 9 jN)&&(chkTr (unpackSw 0xc524b6dd5573e38510431c965b4d53617cf31f464) qb oA aq ff))&&(ff.all (fun a=>aw.contains a)))&&(checkNodeS tT 11811754203 17186465280 lx 32 32 10 jO)))&&((((chkTr (unpackSw 0x1d52142d81932972567e104f08e15200d1110d065b) uB 74898 ae cC)&&(checkNodeS sP 302583808 157589504 ow 0 0 6 []))&&(chkTr (unpackSw 0x5a65d1db4de7dc35909c6a322152482239f11d29c5868844011597412df5d28d044d00461c1a249f78a322250562) un sP aq fg))&&(fg.all (fun a=>aH.contains a))))&&((((checkNodeS qv 907760083 29633572 ma pL 9730994233567459 11 jP)&&(checkNodeS qv 907760083 29633572 ma 32 32 11 jQ))&&(checkNodeS sv 10468982873 51705548320 lx pv 2210 9 jR))&&(checkNodeS 64356093691 12650545371 51705548320 lE 32 32 10 jS))))&&(((((((checkNodeS lA mX mY lw pL 0x259a38a38e4925 14 jT)&&(chkTr (unpackSw 0x2501cd18e2d220f2917df4d3659041) 13958696960 rg ad bi))&&(checkNodeS r5 9664811008 21481422848 lA qM 145633 8 jU))&&(chkTr (unpackSw 0x8a112241f5a12a47208030843815222066820d63d32586d47860183074a418c6088d815844c74e7c2054348) 22554084693 r5 ay fh))&&((((fh.all (fun a=>aA.contains a))&&(checkNodeS lA mX mY lw ms 2585143163108 14 jV))&&(chkTr (unpackSw 0x6066016476401f61f1237230e26e20a16a1) tU qF an bS))&&(chkTr (unpackSw yl) tc qF an bS)))&&((((chkTr (unpackSw 0x59a71442010288e28851469a38e0828202085dc7564621448d02ca4da36049931f) pZ p4 an cu)&&(chkTr (unpackSw 0xc25542486ce3da86071108651820c69239e82460d) 53687296050 n3 an bf))&&(chkTr (unpackSw 0x3943024203c845a81778584b8dd2161842dc0931595db) 24702091287 vx an fj))&&(fj.all (fun a=>ad.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Ki:X 170601 ah 4:=U _ (G (G (G pm))) (Z (H (G (G pm))) Kh)
+lemma Kj:X oh ah 8:=O (F (G (G pm))) (E xR (E Ab (E Ki (E (Y 4031 uv) J)))) (by decide +kernel)
+lemma Dr:X qh ah 8:=U _ (I (G (G pm))) (Z (G (H (G pm))) Kj)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Am:X ml ah 10:=O (H (H (G pm))) (E xS (E (Y 4031 ux) (E C1 (E Dq (E Kk (E Dr (E xq J))))))) (by decide +kernel)
+lemma Kw:T ml ay 10 nH:=rootFree_of_subRefuteFrom _ (Z (F (F (G pk))) Am)
+lemma Ku:T ml aw 10 pS:=N (F (H (G pm))) (E xU J) (by decide +kernel)
+lemma Kl:X EE INP_ALL 3:=U _ (I (H (G pm))) (Y 1614 zV)
+lemma Kt:X 698781696 INP_ALL 3:=U _ (G (F (G pm))) (Y 1628 Kl)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Kv:T ml ae 10 lD:=N (H (F (G pm))) (E (Y 4087 wK) (E Ai (E (Y 4087 uz) (E Ad (E (Y 4087 u4) (E (Y 4087 CI) (E (Y 4087 ut) (E Dj (E (Y 4087 ux) (E (Y 4087 Kt) J)))))))))) (expandR ml rN rO l5 o2 7 (Rq ml rN jD ae lD l5 o2 0x9a38e4924961861 10) Kr (all_first ue (Fn ml rN rO l5 o2 9) 9 Kq (all_next ue (Fn ml rN rO l5 o2 9) 9 5 Kp (all_next ue (Fn ml rN rO l5 o2 9) 14 9 Ko (all_next ue (Fn ml rN rO l5 o2 9) 23 22 Kn Km)))))
+lemma Kx:T ml ae 10 pS:=B lU (F (G (F pc))) Ku (rootFree_reqMono (F (F (G pm))) Kv)
+lemma Kz:T ml ae 10 nH:=B lJ (G (I (H pk))) Kw Kx
+lemma KB:T ml ae 10 tf:=B lK (H (F (H pk))) Ky (rootFree_reqMono (I (F (G pm))) Kz)
+lemma KC:T ml ae 10 []:=B l9 (G (H (F pc))) KA KB
+lemma Ds:X ml ae 10:=subRefuteFrom_of_rootFree KC
+lemma Ap:X pI ae 10:=U _ (G (I (G pm))) (Z (H (I (G pm))) Ds)
+lemma Dt:X sQ ai 8:=U _ (F (I (G pm))) (Z (I (I (G pm))) C9)
+lemma An:X sQ ae 8:=U _ (G (G (H pm))) (Z (H (G (H pm))) Dt)
+lemma Dv:X 29451202560 ae 8:=U _ (F (G (H pm))) (Z (I (G (H pm))) An)
+lemma KD:T q2 ag 9 []:=N (G (H (H pm))) (E CP J) (by decide +kernel)
+lemma KE:T q2 INP_ALL 9 ni:=N (H (H (H pm))) (E uz J) (by decide +kernel)
+lemma KF:T q2 INP_ALL 9 []:=B lZ (I (H (G pf))) KD KE
+lemma Du:X q2 INP_ALL 9:=subRefuteFrom_of_rootFree KF
+lemma KG:X 63366475835 INP_ALL 9:=U _ (F (H (H pm))) (Y 3933 Du)
+lemma KQ:T nc ay 11 []:=N (I (H (H pm))) (E (Z (I (F (G pk))) Dv) (E (Z (I (F (G pk))) An) (E (Y 4023 KG) (E (Y 4023 wM) (E (Y 4023 ux) (E (Z (F (F (G pk))) xL) J)))))) (by decide +kernel)
+lemma ya:X nJ INP_ALL 8:=U _ (G (F (H pm))) (Y 3751 wS)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KO:T nc aq 11 mq:=N (H (F (H pm))) (E (Y 3063 ya) (E (Y 3063 zG) (E (Y 3063 uy) (E (Y 3063 CS) (E (Z (I (F (I pj))) xK) J))))) (by decide +kernel)
+lemma KM:T nc aD 11 me:=N (F (F (H pm))) (E x8 J) (by decide +kernel)
+lemma Dw:X 54774411315 an 9:=U _ (I (F (H pm))) (Z (G (H (H pj))) CR)
+lemma KK:T nc aR 11 nX:=N (G (I (H pm))) (E (Z (G (F (H pc))) Dw) J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KL:T nc ae 11 mD:=N (H (I (H pm))) (E (Y 4087 CT) (E (Y 4087 ya) (E Dv (E An (E wD (E (Y 4087 wM) (E (Y 4087 uy) (E (Y 4087 z7) (E (Y 4087 ux) J))))))))) (expandR nc sw sx lz pL 8 (Rq nc sw jL ae mD lz pL 0x249249238a28a1 11) KJ (all_first Ao (Fn nc sw sx lz pL 10) 8 KI KH))
+lemma KN:T nc ae 11 nX:=B mx (G (F (F pc))) KK (rootFree_reqMono (F (I (H pm))) KL)
+lemma KP:T nc ae 11 me:=B lK (H (F (H pk))) KM (rootFree_reqMono (I (I (H pm))) KN)
+lemma KR:T nc ae 11 mq:=B lZ (F (H (F pc))) KO (rootFree_reqMono (G (G (F pm))) KP)
+lemma KS:T nc ae 11 []:=B lJ (G (I (H pk))) KQ KR
+lemma Aq:X nc ae 11:=subRefuteFrom_of_rootFree KS
+lemma RF:T lA aw 14 oj:=N (H (G (F pm))) (E (Z (F (F (G o9))) xN) (E (Z (F (G (F pm))) uQ) (E xU (E (Z (F (G (F pm))) Ap) (E (Z (F (G (F pm))) Aq) J))))) (by decide +kernel)
+lemma KT:X 26850203200 ae 6:=U _ (I (G (F pm))) (Z (G (G (F pl))) Di)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Dx:X oA aw 9:=O (G (H (F pm))) (E (Z (F (F (G o9))) wo) (E (Y 3575 yI) (E (Y 3575 zV) (E (Z (F (G (F pm))) KT) J)))) (by decide +kernel)
+lemma KU:X qb aq 9:=U _ (H (H (F pm))) (Z (F (H (F pm))) Dx)
+lemma KZ:X tT aq 10:=O (I (H (F pm))) (E KU J) (by decide +kernel)
+lemma Dy:X uB ae 4:=U _ (G (F (F pm))) (Z (F (H (G pe))) xp)
+lemma KV:X sP aH 6:=O (H (F (F pm))) J (by decide +kernel)
+lemma Dz:X un aq 6:=U _ (F (F (F pm))) (Z (I (F (F pm))) KV)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma KW:T qv aq 11 []:=N (G (I (F pm))) (E (Z (I (G (I pj))) xY) (E (Z (I (G (I pj))) uO) (E (Z (I (G (I pj))) BZ) (E (Z (I (G (I pj))) Dy) (E (Z (I (G (I pj))) B6) (E (Z (I (G (I pj))) xj) (E (Y 3063 zy) (E Dz (E (Z (I (F (I pj))) wI) J))))))))) (by decide +kernel)
+lemma KX:T qv ae 11 ni:=N (H (I (F pm))) (E xX J) (by decide +kernel)
+lemma KY:T qv ae 11 []:=B lZ (F (H (F pc))) KW KX
+lemma DB:X qv ae 11:=subRefuteFrom_of_rootFree KY
+lemma DA:X sv aq 9:=O (F (I (F pm))) (E (Z (I (F (I pj))) u9) (E Dz J)) (by decide +kernel)
+lemma K0:X 64356093691 aq 10:=O (I (I (F pm))) (E DA J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RG:T lA aq 14 on:=N (G (G (I pm))) (E uN (E CY (E (Z (I (G (I pj))) uQ) (E (Z (I (F (I pj))) Do) (E KZ (E (Z (I (G (I pj))) DB) (E K0 (E (Z (I (G (I pj))) uO) (E (Y 3063 wH) J))))))))) (by decide +kernel)
+lemma K1:X 13958696960 ad 4:=U _ (H (G (I pm))) (Z (H (G (H pb))) xn)
+lemma K2:X r5 aA 8:=O (F (G (I pm))) (E (Z (G (H (G o8))) wo) (E (Z (H (H (G o8))) zf) (E (Z (H (H (G o8))) K1) J))) (by decide +kernel)
+lemma DC:X 22554084693 ay 8:=U _ (I (G (I pm))) (Z (G (H (I pm))) K2)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RH:T lA ay 14 ol:=N (H (H (I pm))) (E (Z (F (F (G pk))) wP) (E (Z (I (F (G pk))) Ap) (E (Z (F (F (G pk))) Am) (E (Z (I (F (G pk))) Aq) (E (Z (F (F (G pk))) xL) (E (Z (F (F (G pk))) Dq) (E DC J))))))) (by decide +kernel)
+lemma K6:X tU an 8:=U _ (F (H (I pm))) (Z (G (I (G pd))) xy)
+lemma K7:X tc an 8:=U _ (I (H (I pm))) (Z (G (I (G pd))) xy)
+lemma K8:X pZ an 6:=U _ (G (F (I pm))) (Z (H (I (G pa))) yY)
+lemma K9:X 53687296050 an 6:=U _ (H (F (I pm))) (Z (H (F (G pa))) u7)
+lemma La:X 24702091287 an 6:=U _ (F (F (I pm))) (Z (I (F (I pm))) BW)
+abbrev Ar:List St:=(Rt qK 3223015443 jW an lF qO 0x269a69249218a28a2 11).flatMap (kidsL qK lF qO 10)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma K5:(Rt qK 3223015443 jW an lF qO 0x269a69249218a28a2 11).all (fun s=>!isGoalW 3223015443 s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma K4:(Ar.take 32).all (Fn qK 3223015443 55847428132 lF qO 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma K3:(Ar.drop 32).all (Fn qK 3223015443 55847428132 lF qO 10)=true:=by decide +kernel
+abbrev wV:List St:=(Rq lA mX j4 ae nP lw 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14).flatMap (kidsL lA lw 0x820820820820820820820820820820 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Lv:(Rq lA mX j4 ae nP lw 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Lu:(wV.take 7).all (Fn lA mX mY lw 0x820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Lt:((wV.drop 7).take 2).all (Fn lA mX mY lw 0x820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ls:(wV.drop 9).all (Fn lA mX mY lw 0x820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pn:((((((((((chkTr (unpackSw 0x5543ce8600c22486da) 53687296000 vh an fk)&&(fk.all (fun a=>ai.contains a)))&&(chkTr (unpackSw 0x546547d41587588d801530f60379b4a118912140f71588359b2890db3cf6e1855543249) s5 t5 an bO))&&(checkNodeS qK 3223015443 55847428132 lF qO 0x269a69249218a28a2 11 jW))&&((((chkKill qK 11 14 aR)&&(checkNodeS nd sY sy lF 32 33 10 jX))&&(checkNodeS nd sY sy lF 32 33 10 cq))&&(checkNodeS nd sY sy lF 32 34 10 d5)))&&((((checkNodeS nd sY sy lF 32 32 10 jY)&&(checkNodeS nd sY sy lF nj 8804579 10 jZ))&&(lR.all (fun r=>[lU,lJ,l9,lZ].contains r)))&&(mi.all (fun r=>sV.contains r))))&&((((checkNodeS o1 EF 25436196 mo nj 8534113 8 j0)&&(chkTr (unpackSw sd) rF nC INP_ALL fl))&&(checkNodeS o1 EF 25436196 mo qM 137378 8 j1))&&(chkTr (unpackSw v4) A0 rF INP_ALL j2)))&&(((((((chkTr (unpackSw 0x41259871e28c1068a4) 664694784 qU INP_ALL eg)&&(checkNodeS o1 EF 25436196 mo oJ 0x8618618a28a2 8 j3))&&(chkTr (unpackSw rP) qb oA ae fm))&&(fm.all (fun a=>ae.contains a)))&&((((chkTr (unpackSw 0x20d1df2532c729918108e0600d415f11a02080f7cf8558cd89b78e39135b3d745941d31a5174d75d359c49c69975d) 20406153235 62415 INP_ALL eE)&&(checkNodeS lA mX mY lw 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14 j4))&&(chkTr (unpackSw 0x39b31d41a3dc45e35949759421b19a29925c2de1dd0051027a38a0) lY lY aF cS))&&(cS.all (fun a=>au.contains a))))&&((((chkTr (unpackSw 0x34b40838730944c3ca4d75136457026816037466c47e381f) lY lY aW cT)&&(cT.all (fun a=>aF.contains a)))&&(chkKill lY 10 14 aW))&&(chkTr (unpackSw 0x64d60e7527116d068f1c77df0414ce48d5d259155050f34d) pH m8 cU bW)))&&((((chkKill pH 10 14 cU)&&(chkKill nJ 10 14 aA))&&(chkKill mt 12 14 aB))&&(chkTr (unpackSw 0x68f60e6d071174d6524945d420f1922502912ce1cd0021427a08e0) pJ pJ aC bC))))&&(((((((chkTr (unpackSw 0x5e3466527e44d81cc15944174d8df5d32c711d41d0dc3dc09b39b) nC nC aC aP)&&(checkNodeS mI rL sr l3 nq 597321954 11 j5))&&(aC.all (fun a=>ah.contains a)))&&(chkKill mI 11 14 aC))&&((((chkKill qK 11 14 bp)&&(bp.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x40f38d4e05a151f4a35e456271b69928920706011f0a30211640e2) tU tc ad cB))&&(chkTr (unpackSw ta) 224694 qF ad bX)))&&((((chkTr (unpackSw 0x6036465f7e34e21e116474d8d15d02cf01f79d49c19b1235842830e22550a1) sB tr ap fn)&&(fn.all (fun a=>an.contains a)))&&(checkNodeS lQ n8 n9 ly 32 34 11 fo))&&(aN.all (fun a=>ap.contains a))))&&((((chkTr (unpackSw 0x35a1d431c6107a219600448a45e2d839b21541d297) 60129775160 rl ai cJ)&&(chkTr (unpackSw 0x2d97478df1415d344d25c1da29d21b) sG sG ah b7))&&(checkNodeS nQ tw tx lB nj 9312354 8 j6))&&(checkNodeS nQ tw tx lB 32 32 8 j7))))&&(((((((checkNodeS EG 302059712 151037440 lA 32 32 6 j8)&&(chkTr (unpackSw 0x10671e28c5988a4412) 721599168 EG INP_ALL j9))&&(checkNodeS nQ tw tx lB pv uJ 8 ka))&&(chkTr (unpackSw 0x4443013c63823434055dc49955e51a4db59d2ca2088e2820) p5 qF al bX))&&((((chkTr (unpackSw w2) uo p5 al cV)&&(cV.all (fun a=>al.contains a)))&&(checkNodeS nQ tw tx lB 32 31 8 df))&&(chkTr (unpackSw v5) uD rD INP_ALL dB)))&&((((checkNodeS nQ tw tx lB lK vL 8 kb)&&(oL.all (fun r=>[mm,nv,lJ].contains r)))&&(chkTr (unpackSw mS) v6 nQ INP_ALL kc))&&(chkTr (unpackSw pD) 29444126400 v6 INP_ALL kd)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Lb:X 53687296000 an 4:=U _ (G (G (G pn))) (Z (H (G (G pn))) Bb)
+lemma Lc:X s5 an 4:=U _ (F (G (G pn))) (Z (G (I (G pb))) xm)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma wU:X qK an 11:=O (I (G (G pn))) (E K6 (E xt (E xy (E K7 (E Dw (E K8 (E K9 (E La (E Lb (E xm (E Lc J))))))))))) (expandR qK 3223015443 55847428132 lF qO 8 (Rt qK 3223015443 jW an lF qO 0x269a69249218a28a2 11) K5 (all_first Ar (Fn qK 3223015443 55847428132 lF qO 10) 32 K4 K3))
+lemma RI:T lA aR 14 [63,rX,nv,mm,mu,lJ,l9,lU,lZ,lK]:=killP (G (H (G pn))) (Z (G (F (H pc))) wU)
+lemma Lj:T nd ay 10 []:=N (H (H (G pn))) (E DC J) (by decide +kernel)
+lemma Lh:T nd aq 10 mq:=N (F (H (G pn))) (E u5 J) (by decide +kernel)
+lemma Lf:T nd aG 10 me:=N (I (H (G pn))) (E BY J) (by decide +kernel)
+lemma Ld:T nd aw 10 mi:=N (G (F (G pn))) (E Dx J) (by decide +kernel)
+lemma Le:T nd ae 10 lR:=N (H (F (G pn))) (E uM (E wQ (E Dy (E Al J)))) (by decide +kernel)
+lemma Lg:T nd ae 10 mi:=B lU (F (G (F pc))) Ld (rootFree_reqMono (F (F (G pn))) Le)
+lemma Li:T nd ae 10 me:=B l9 (G (H (F pc))) Lf (rootFree_reqMono (I (F (G pn))) Lg)
+lemma Lk:T nd ae 10 mq:=B lZ (F (H (F pc))) Lh (rootFree_reqMono (G (G (F pm))) Li)
+lemma Ll:T nd ae 10 []:=B lJ (G (I (H pk))) Lj Lk
+lemma Lw:X nd ae 10:=subRefuteFrom_of_rootFree Ll
+lemma Lp:T o1 ae 8 []:=N (G (I (G pn))) (E (Y 4087 wC) (E (Y 4087 xE) (E Ad (E wD J)))) (by decide +kernel)
+lemma ve:X rF INP_ALL 5:=U _ (H (I (G pn))) (Y 2261 wF)
+lemma Ln:T o1 al 8 nR:=N (F (I (G pn))) (E (Y 4094 uv) (E (Y 4094 ve) (E w7 J))) (by decide +kernel)
+lemma DD:X A0 INP_ALL 5:=U _ (I (I (G pn))) (Y 469 ve)
+lemma Lm:X 664694784 INP_ALL 6:=U _ (G (G (H pn))) (Y 1500 B1)
+lemma Lo:T o1 INP_ALL 8 [63,mV]:=N (H (G (H pn))) (E wF (E uv (E ve (E DD (E wC (E xB (E xE (E Lm J)))))))) (by decide +kernel)
+lemma Lq:T o1 INP_ALL 8 nR:=B 63 (F (G (F pe))) Ln Lo
+lemma Lr:T o1 INP_ALL 8 []:=B mV (H (H (F pe))) Lp Lq
+lemma DE:X o1 INP_ALL 8:=subRefuteFrom_of_rootFree Lr
+lemma Lx:X qb ae 8:=U _ (F (G (H pn))) (Z (I (G (H pn))) Al)
+lemma Ly:X 20406153235 INP_ALL 6:=U _ (G (H (H pn))) (Y 967 xP)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RJ:T lA ae 14 nP:=N (H (H (H pn))) (E uQ (E Ap (E Lw (E (Y 4087 z8) (E (Y 4087 x9) (E Aq (E wQ (E xY (E uO (E (Y 4087 DE) (E (Y 4087 wH) (E (Y 4087 wG) (E (Y 4087 ya) (E Dl (E Lx (E Ds (E Aj (E (Y 4087 uy) (E (Y 4087 z7) (E (Y 4087 Ly) J)))))))))))))))))))) (expandR lA mX mY lw 0x820820820820820820820820820820 11 (Rq lA mX j4 ae nP lw 0x820820820820820820820820820820 0x9e79e38e59659659669a78a28a38e4 14) Lv (all_first wV (Fn lA mX mY lw 0x820820820820820820820820820820 13) 7 Lu (all_next wV (Fn lA mX mY lw 0x820820820820820820820820820820 13) 7 2 Lt Ls)))
+lemma As:X lY aF 10:=U _ (F (H (H pn))) (Z (I (H (H pn))) zQ)
+lemma DF:X lY aW 10:=U _ (G (F (H pn))) (Z (H (F (H pn))) As)
+lemma RK:T lA aW 14 [63,rX,mV,mm,mu,lJ,mx,lU,lZ,lK]:=killP (F (F (H pn))) DF
+lemma Lz:X pH cU 10:=U _ (I (F (H pn))) (Z (F (I (F pj))) z9)
+lemma RL:T lA cU 14 [63,rX,mV,mm,mu,lJ,mx,l9,lU,lZ]:=killP (G (I (H pn))) Lz
+lemma RM:T lA aA 14 [63,rX,mV,mm,mu,lJ,mx,l9,lZ,lK]:=killP (H (I (H pn))) Bm
+lemma RN:T lA aB 14 [63,rX,mV,mm,mu,lJ,mx,l9,lU,lK]:=killP (F (I (H pn))) (Z (G (F (F o9))) vc)
+lemma LA:X pJ aC 7:=U _ (I (I (H pn))) (Z (I (H (G o6))) wm)
+lemma LB:X nC aC 7:=U _ (G (G (F pn))) (Z (I (G (F o7))) uc)
+lemma LC:X mI aC 11:=O (H (G (F pn))) (E (Z (G (F (I pb))) xW) (E LA (E (Z (F (G (F pn))) xS) (E (Z (F (G (F pn))) Ab) (E LB J))))) (by decide +kernel)
+lemma RO:T lA aC 14 [63,rX,mV,mm,mu,mx,l9,lU,lZ,lK]:=killP (I (G (F pn))) LC
+lemma RP:T lA bp 14 [63,rX,mV,mm,mu,lJ,l9,lU,lZ,lK]:=killP (G (H (F pn))) (Z (H (H (F pn))) wU)
+lemma Mr:X tU ad 8:=U _ (F (H (F pn))) (Z (H (G (F pd))) zv)
+lemma DN:X 224694 ad 8:=U _ (I (H (F pn))) (Z (I (G (H pk))) xW)
+lemma At:X sB ap 8:=U _ (G (F (F pn))) (Z (H (F (F pn))) C2)
+lemma LS:T lQ aN 11 []:=N (F (F (F pn))) (E (Z (I (F (F pn))) At) J) (by decide +kernel)
+lemma LP:X 60129775160 ai 7:=U _ (G (I (F pn))) (Z (F (H (F pg))) xL)
+lemma DG:X sG ah 4:=U _ (H (I (F pn))) (Z (F (F (H o7))) yr)
+lemma LK:T nQ ah 8 []:=N (F (I (F pn))) (E (Y 4031 CV) (E (Y 4031 wL) (E xR (E DG J)))) (by decide +kernel)
+lemma LI:T nQ ad 8 mq:=N (I (I (F pn))) (E yE J) (by decide +kernel)
+lemma LD:X EG INP_ALL 6:=O (G (G (I pn))) (E wE J) (by decide +kernel)
+lemma wW:X 721599168 INP_ALL 6:=U _ (H (G (I pn))) (Y 1750 LD)
+lemma LG:T nQ af 8 sS:=N (F (G (I pn))) (E wr (E (Y 4079 wW) J)) (by decide +kernel)
+lemma Au:X p5 al 8:=U _ (I (G (I pn))) (Z (I (G (H pk))) xW)
+lemma yb:X uo al 8:=U _ (G (H (I pn))) (Z (H (H (I pn))) Au)
+lemma LE:T nQ al 8 oL:=N (F (H (I pn))) (E yb J) (by decide +kernel)
+lemma yc:X uD INP_ALL 5:=U _ (I (H (I pn))) (Y 2701 xe)
+lemma LF:T nQ INP_ALL 8 sZ:=N (G (F (I pn))) (E wt (E yc (E wF (E xF (E wL (E wW J)))))) (by decide +kernel)
+lemma LH:T nQ INP_ALL 8 oL:=B 63 (F (G (F pe))) LE LF
+lemma LJ:T nQ INP_ALL 8 sS:=B mm (I (G (F pe))) LG (rootFree_reqMono (H (F (I pn))) LH)
+lemma LL:T nQ INP_ALL 8 mq:=B nv (G (G (F pe))) LI LJ
+lemma LM:T nQ INP_ALL 8 []:=B lJ (I (G (H ph))) LK LL
+lemma uT:X nQ INP_ALL 8:=subRefuteFrom_of_rootFree LM
+lemma Av:X v6 INP_ALL 8:=U _ (F (F (I pn))) (Y 2775 uT)
+lemma yd:X 29444126400 INP_ALL 8:=U _ (I (F (I pn))) (Y 2806 Av)
+abbrev AA:List St:=(Rq lQ n8 ks INP_ALL mF ly 0x820820820820820820820820 0x9659659659249228a28a28a2 11).flatMap (kidsL lQ ly 0x820820820820820820820820 10)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma L2:(Rq lQ n8 ks INP_ALL mF ly 0x820820820820820820820820 0x9659659659249228a28a28a2 11).all (fun s=>!isGoalW n8 s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma L1:(AA.take 18).all (Fn lQ n8 n9 ly 0x820820820820820820820820 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma L0:(AA.drop 18).all (Fn lQ n8 n9 ly 0x820820820820820820820820 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma po:((((((((((chkTr (unpackSw 0x49701d62318b30579159411a72028840288e04e64e36051609c6a220a3848105d61627502ca45c8c40d06d03e2) oy ro ai fp)&&(fp.all (fun a=>ar.contains a)))&&(checkNodeS v7 11039473792 17314129408 lA 0 0 6 []))&&(chkTr (unpackSw 0xc76cb5493cc8480411c76454c33467c110d28c71158f41288601918c61249b31e79e09b68f39881815e464) 241338 v7 INP_ALL ke))&&((((chkTr (unpackSw 0x5f0930c710d1591e22162902dc3193643983dc41245e49f4e05205625a45da61f6616a06e27217607e3824) 44711451200 241338 INP_ALL kf)&&(chkTr (unpackSw 0x2121cf24e2d129018d0a40610e016312201f8117d284f8d088e78d38e3503d14515184d85585d769e65e6de75d) 45097331328 ou INP_ALL dK))&&(checkNodeS lQ n8 n9 ly pL 0x259219658a28e3 11 kg))&&(ai.all (fun a=>a==mu||aN.contains a))))&&((((chkTr (unpackSw rT) m8 nJ az cW)&&(cW.all (fun a=>aD.contains a)))&&(checkNodeS lQ n8 n9 ly 32 33 11 fq))&&(chkTr (unpackSw vG) sB r8 aj bg)))&&((((chkTr (unpackSw ov) uo sB aj bg)&&(bg.all (fun a=>aj.contains a)))&&(checkNodeS lQ n8 n9 ly pv 2210 11 kh))&&(chkTr (unpackSw 0x7928587de80c88660e6d468870249050a58401108b387) pF pF an de)))&&(((((((de.all (fun a=>af.contains a))&&(chkTr (unpackSw 0x3dc4d33597df0411c764d41d45e39b) pF pF ah cX))&&(cX.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x25355f0c18476d93cd2975a319f49f1d44e02d85e4215521) oZ pC ah a6))&&((((checkNodeS lQ n8 n9 ly oJ 0x9a49249228a1 11 kk)&&(chkTr (unpackSw 0x7c884a88b08680c22439269e518787) mH q6 ag fr))&&(fr.all (fun a=>ag.contains a)))&&(checkNodeS EH 839385299 29625376 lB pv pv 7 kl)))&&((((chkTr (unpackSw 0x3104c858b50948a5cc54761c1e02a32211a22e425f0047a2) v8 EH INP_ALL km)&&(chkTr (unpackSw 0x7a018849400275268f6d060e71164d) 61203521145 v8 INP_ALL kn))&&(checkNodeS lQ n8 n9 ly lK 38177229089 11 ko))&&(chkTr (unpackSw 0x68271474860e6e008611814c0120e40482182972d71912631d451748f5613924123df8248a4) mH os an bk)))&&((((checkNodeS lQ n8 n9 ly pv uJ 11 kp)&&(checkNodeS lQ n8 n9 ly 32 34 11 df))&&(chkTr (unpackSw 0x5d7de1db35c4d90d185224f54d88628358108682422439269e51f00678c1a431261e4a48d8) oy mL ad bZ))&&(checkNodeS lQ n8 n9 ly 32 33 11 kq))))&&(((((((chkTr (unpackSw 0x51820c08639269e824) oy mL INP_ALL eM)&&(chkTr (unpackSw 0x8e15004f0110d210d81a8dc7db79d85e8995085ca4c948b54c587) v9 pM INP_ALL c9))&&(chkTr (unpackSw q1) wc v9 INP_ALL kr))&&(chkTr (unpackSw 0x2e419f2622211e02a316401f0e20a1060123) q8 pJ INP_ALL cE))&&((((chkTr (unpackSw 0x1631240e206001f0a175d4515d72cb) q9 nC INP_ALL fl)&&(checkNodeS lQ n8 n9 ly 0x820820820820820820820820 0x9659659659249228a28a28a2 11 ks))&&(mF.all (fun r=>[nv,63,mm,mu,lJ,mx,lU,lZ,lK].contains r)))&&(md.all (fun r=>[mm,63,mu,lJ,mx,lU,lZ,lK].contains r))))&&((((mN.all (fun r=>[mx,lJ,lU,lZ,lK].contains r))&&(chkTr (unpackSw 0x45f3223e43a03614235d949c55e51a4db59d74760a6cc68864970b2e21a425f2211e02a31620240df0a0061123) r9 oq ap a3))&&(chkTr (unpackSw 0x8d280e78f7cd89085108200210420818828a75268d60e64f7116d0410514494596) wd r9 ad fs))&&(fs.all (fun a=>ap.contains a))))&&((((chkTr (unpackSw 0x4123d28a48641d42151932982572d60540950131160d815771e6de) pZ wd ad ft)&&(ft.all (fun a=>ad.contains a)))&&(checkNodeS lA mX mY lw ms 2859954489701 14 kt))&&(chkTr (unpackSw 0x51459325c21a2991db2de19d0d008e10d04f15201182089f) lY lY aS cS))))&&(((((((chkKill lY 10 14 aS)&&(checkNodeS sp 1410420753 21496070148 tu 32 32 9 cQ))&&(chkTr (unpackSw 0x35340738d3014593df4d858c5194865de5646597096816037416e11cc2071852c52630410860e07e481f7a4) sX sp az fu))&&(fu.all (fun a=>aq.contains a)))&&((((chkTr (unpackSw v5) pH nJ az cW)&&(chkTr (unpackSw l8) su sv az fv))&&(fv.all (fun a=>aq.contains a)))&&(chkTr (unpackSw l8) qv qv aj dg)))&&((((dg.all (fun a=>ae.contains a))&&(chkTr (unpackSw 0x21d2d71d118526375564f6036e14543023e04865640df) 224694 qs aj a4))&&(chkTr (unpackSw 0x58c70940810788b28a51e39a09980921c4541538cc2d604d7c81d00df84a787) os qW ak bU))&&(chkTr (unpackSw 0x8495470c86ca24c3cb79b49901a60c19e31d8d55cc1544578a159b1207092954217c34da64834380f509689) 50163878784 wc INP_ALL ku)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma LQ:X oy ai 9:=U _ (G (G (G po))) (Z (H (G (G po))) CN)
+lemma LN:X v7 INP_ALL 6:=O (F (G (G po))) J (by decide +kernel)
+lemma LO:X 241338 INP_ALL 6:=U _ (I (G (G po))) (Y 1718 LN)
+lemma DH:X 44711451200 INP_ALL 6:=U _ (G (H (G po))) (Y 3719 LO)
+lemma LR:X 45097331328 INP_ALL 5:=U _ (H (H (G po))) (Y 1827 yT)
+lemma LT:T lQ ai 11 [mu]:=N (F (H (G po))) (E Ct (E LP (E (Y 3583 uT) (E (Y 3583 yd) (E (Y 3583 wt) (E (Y 3583 yc) (E LQ (E (Y 3583 DH) (E (Y 3583 LR) J))))))))) (by decide +kernel)
+lemma Mm:T lQ ai 11 []:=B mu (I (H (G po))) LS LT
+lemma DI:X m8 az 9:=U _ (G (F (G po))) (Z (H (F (G po))) x8)
+lemma LU:T lQ az 11 mn:=N (F (F (G po))) (E DI J) (by decide +kernel)
+lemma Aw:X sB aj 8:=U _ (I (F (G po))) (Z (H (H (H pa))) y1)
+lemma Ax:X uo aj 8:=U _ (G (I (G po))) (Z (H (I (G po))) Aw)
+lemma LV:T lQ aj 11 A3:=N (F (I (G po))) (E Aw (E Ax J)) (by decide +kernel)
+lemma Mk:T lQ aj 11 mn:=B rX (I (G (G pl))) LU LV
+lemma Ay:X pF an 9:=U _ (I (I (G po))) (Z (G (G (H po))) CX)
+lemma DJ:X pF ah 9:=U _ (H (G (H po))) (Z (F (G (H po))) Ay)
+lemma LW:X oZ ah 6:=U _ (I (G (H po))) (Z (I (F (G pa))) wx)
+lemma Mi:T lQ ah 11 lS:=N (G (H (H po))) (E DJ (E (Y 4031 Av) (E (Y 4031 yd) (E xQ (E xR (E (Y 4031 CL) (E LW (E DG J)))))))) (by decide +kernel)
+lemma DL:X mH ag 8:=U _ (H (H (H po))) (Z (F (H (H po))) zP)
+lemma DK:X EH INP_ALL 7:=O (I (H (H po))) (E zz (E C5 J)) (by decide +kernel)
+lemma Az:X v8 INP_ALL 7:=U _ (G (F (H po))) (Y 3291 DK)
+lemma LX:X 61203521145 INP_ALL 7:=U _ (H (F (H po))) (Y 3763 Az)
+lemma Mg:T lQ ag 11 lI:=N (F (F (H po))) (E y5 (E u9 (E u0 (E DL (E (Y 3071 LX) (E (Y 3071 Az) J)))))) (by decide +kernel)
+lemma LY:X mH an 9:=U _ (I (F (H po))) (Z (F (I (G pk))) uS)
+lemma Me:T lQ an 11 lP:=N (G (I (H po))) (E Ay (E LY J)) (by decide +kernel)
+lemma Mc:T lQ ap 11 mN:=N (F (F (F pn))) (E At J) (by decide +kernel)
+lemma Ma:T lQ al 11 m2:=N (H (I (H po))) (E yb J) (by decide +kernel)
+lemma L8:T lQ af 11 m0:=N (F (F (G po))) (E CW J) (by decide +kernel)
+lemma LZ:X oy ad 9:=U _ (F (I (H po))) (Z (F (G (G pd))) zo)
+lemma L6:T lQ ad 11 md:=N (I (I (H po))) (E LZ J) (by decide +kernel)
+lemma L3:X oy INP_ALL 8:=U _ (G (G (F po))) (Y 1973 zL)
+lemma DM:X v9 INP_ALL 6:=U _ (H (G (F po))) (Y 2397 xB)
+lemma ye:X wc INP_ALL 6:=U _ (F (G (F po))) (Y 1703 DM)
+lemma L4:X q8 INP_ALL 5:=U _ (I (G (F po))) (Y 2262 xF)
+lemma L5:X q9 INP_ALL 5:=U _ (G (H (F po))) (Y 2261 wF)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma L7:T lQ INP_ALL 11 mF:=N (H (H (F po))) (E wT (E L3 (E xT (E wS (E uT (E Av (E yd (E DH (E DM (E ye (E Ah (E yF (E L4 (E L5 (E wE (E yM J)))))))))))))))) (expandR lQ n8 n9 ly 0x820820820820820820820820 8 (Rq lQ n8 ks INP_ALL mF ly 0x820820820820820820820820 0x9659659659249228a28a28a2 11) L2 (all_first AA (Fn lQ n8 n9 ly 0x820820820820820820820820 10) 18 L1 L0))
+lemma L9:T lQ INP_ALL 11 md:=B nv (G (G (F pe))) L6 (rootFree_reqMono (F (H (F po))) L7)
+lemma Mb:T lQ INP_ALL 11 m0:=B mm (I (G (F pe))) L8 (rootFree_reqMono (I (H (F po))) L9)
+lemma Md:T lQ INP_ALL 11 m2:=B 63 (F (G (F pe))) Ma Mb
+lemma Mf:T lQ INP_ALL 11 mN:=B mu (H (G (G pf))) Mc Md
+lemma Mh:T lQ INP_ALL 11 lP:=B mx (G (F (G pf))) Me (rootFree_reqMono (G (F (F po))) Mf)
+lemma Mj:T lQ INP_ALL 11 lI:=B lZ (I (H (G pf))) Mg (rootFree_reqMono (H (I (H pl))) Mh)
+lemma Ml:T lQ INP_ALL 11 lS:=B lJ (I (G (H ph))) Mi Mj
+lemma Mn:T lQ INP_ALL 11 mn:=B lK (F (F (F ph))) Mk (rootFree_reqMono (H (F (F pj))) Ml)
+lemma Mo:T lQ INP_ALL 11 []:=B lU (H (H (G pf))) Mm Mn
+lemma wX:X lQ INP_ALL 11:=subRefuteFrom_of_rootFree Mo
+lemma Mp:X r9 ap 6:=U _ (H (F (F po))) (Z (H (F (F o7))) wk)
+lemma Mq:X wd ad 6:=U _ (F (F (F po))) (Z (I (F (F po))) Mp)
+lemma Mt:X pZ ad 6:=U _ (G (I (F po))) (Z (H (I (F po))) Mq)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RQ:T lA ad 14 nN:=N (F (I (F po))) (E Mr (E DN (E Cr (E wB (E (Y 4091 wX) (E Mt (E uL J))))))) (by decide +kernel)
+lemma Mu:X lY aS 10:=U _ (I (I (F po))) (Z (I (H (H pn))) zQ)
+lemma RR:T lA aS 14 [63,nv,mV,mm,mu,lJ,mx,lU,lZ,lK]:=killP (G (G (I po))) Mu
+lemma Mv:X sp aq 9:=O (H (G (I po))) (E uN J) (by decide +kernel)
+lemma DO:X sX az 9:=U _ (F (G (I po))) (Z (I (G (I po))) Mv)
+lemma MN:X pH az 9:=U _ (G (H (I po))) (Z (H (F (G po))) x8)
+lemma MO:X su az 9:=U _ (H (H (I po))) (Z (F (H (I po))) DA)
+lemma MP:X qv aj 11:=U _ (I (H (I po))) (Z (G (F (I po))) DB)
+lemma AC:X 224694 aj 7:=U _ (H (F (I po))) (Z (G (H (I o9))) uO)
+lemma DP:X os ak 8:=U _ (F (F (I po))) (Z (I (H (H pf))) wI)
+lemma MQ:X 50163878784 INP_ALL 6:=U _ (I (F (I po))) (Y 1651 ye)
+abbrev uU:List St:=(Rq lA mX kv az od lw sq 0x9e79659a68a4924924 14).flatMap (kidsL lA lw sq 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MM:(Rq lA mX kv az od lw sq 0x9e79659a68a4924924 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+abbrev uV:List St:=(uU.take 1).flatMap (kidsL lA lw sq 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma ME:(uU.take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MD:(uV.take 2).all (Fn lA mX mY lw sq 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MC:((uV.drop 2).take 3).all (Fn lA mX mY lw sq 12)=true:=by decide +kernel
+abbrev wY:List St:=((uV.drop 5).take 1).flatMap (kidsL lA lw sq 11)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Mz:((uV.drop 5).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma My:(wY.take 2).all (Fn lA mX mY lw sq 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Mx:((wY.drop 2).take 5).all (Fn lA mX mY lw sq 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Mw:(wY.drop 7).all (Fn lA mX mY lw sq 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MB:((uV.drop 5).take 1).all (Fn lA mX mY lw sq 12)=true:=(expandR lA mX mY lw sq 9 ((uV.drop 5).take 1) Mz (all_first wY (Fn lA mX mY lw sq 11) 2 My (all_next wY (Fn lA mX mY lw sq 11) 2 5 Mx Mw)))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MA:(uV.drop 6).all (Fn lA mX mY lw sq 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma ML:(uU.take 1).all (Fn lA mX mY lw sq 13)=true:=(expandR lA mX mY lw sq 10 (uU.take 1) ME (all_first uV (Fn lA mX mY lw sq 12) 2 MD (all_next uV (Fn lA mX mY lw sq 12) 2 3 MC (all_next uV (Fn lA mX mY lw sq 12) 5 1 MB MA))))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MK:((uU.drop 1).take 3).all (Fn lA mX mY lw sq 13)=true:=by decide +kernel
+abbrev AB:List St:=((uU.drop 4).take 1).flatMap (kidsL lA lw sq 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MH:((uU.drop 4).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MG:(AB.take 2).all (Fn lA mX mY lw sq 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MF:(AB.drop 2).all (Fn lA mX mY lw sq 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MJ:((uU.drop 4).take 1).all (Fn lA mX mY lw sq 13)=true:=(expandR lA mX mY lw sq 10 ((uU.drop 4).take 1) MH (all_first AB (Fn lA mX mY lw sq 12) 2 MG MF))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MI:(uU.drop 5).all (Fn lA mX mY lw sq 13)=true:=by decide +kernel
+abbrev AD:List St:=(Rq ml rN kz ak lD l5 ms 2513186461793 10).flatMap (kidsL ml l5 ms 9)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma M0:(Rq ml rN kz ak lD l5 ms 2513186461793 10).all (fun s=>!isGoalW rN s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MZ:(AD.take 29).all (Fn ml rN rO l5 ms 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma MY:(AD.drop 29).all (Fn ml rN rO l5 ms 9)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pp:((((((((((chkTr (unpackSw 0x29121d2d11d718526370f74f6556036e140e3954573543023e05d44865641200a11630640040e28a48e07a2) 771754926 pM INP_ALL c9)&&(checkNodeS lA mX mY lw sq 0x9e79659a68a4924924 14 kv))&&(az.all (fun a=>aj.contains a)))&&(az.all (fun a=>ak.contains a)))&&((((chkTr (unpackSw 0x600e212488628c41271e5980a10067a418c31261e498164) qY oO aw co)&&(chkTr (unpackSw rQ) rI qY aO bl))&&(bl.all (fun a=>aw.contains a)))&&(checkNodeS ml rN rO l5 32 33 10 cY)))&&((((chkTr (unpackSw 0x89c12241059628a70481909f38d51320768185e0e43d255824c6c67810197da05a) rI qB aS bL)&&(checkNodeS mv qu p9 lB 32 32 9 cY))&&(checkNodeS ml rN rO l5 32 32 10 eU))&&(chkTr (unpackSw rQ) sN qr INP_ALL da)))&&((((chkTr (unpackSw 0x48800960b30c78a59a11b41e89c0553587d63868048d0) ql rG ak bQ)&&(chkTr (unpackSw 0x28c2071c771268d75164f60e6d038e34d5985134d31060810418a481f7df) 145600 ql ak cZ))&&(cZ.all (fun a=>ak.contains a)))&&(checkNodeS oh ym t7 lV 32 35 8 kw)))&&(((((((aF.all (fun a=>ak.contains a))&&(chkTr (unpackSw 0x544da66011841228c59e72488615e5e401349961f0d655c6e209551b6a1) uD oN aj cf))&&(checkNodeS oh ym t7 lV 32 33 8 kx))&&(checkNodeS oh ym t7 lV nj 8796323 8 ky))&&((((ak.all (fun a=>a==lK||az.contains a))&&(ak.all (fun a=>a==lJ||aF.contains a)))&&(chkTr (unpackSw oM) qh oh ak c2))&&(c2.all (fun a=>ak.contains a))))&&((((chkTr (unpackSw 0x28c71e4125981068a4) uk ql ak cZ)&&(chkTr (unpackSw 0x54a50958b4c75c848c1cc2c704114134d44d6597597df8df) 845 q5 ak aM))&&(checkNodeS ml rN rO l5 ms 2513186461793 10 kz))&&(ak.all (fun a=>a==l9||aS.contains a))))&&((((ak.all (fun a=>a==lU||aO.contains a))&&(chkTr (unpackSw mS) 49085340480 ml ak cO))&&(cO.all (fun a=>ak.contains a)))&&(chkTr (unpackSw 0x2031c22442c52861810a10600e216312401f8157d48568d789879345175d) qD qY aO bl))))&&(((((((chkTr (unpackSw 0x2211e02622e42a319f8157d48568d8897793) uH qY aO bl)&&(checkNodeS lA mX mY lw lK 40325490916 14 kA))&&(aO.all (fun a=>ak.contains a)))&&(chkKill mt 12 14 aK))&&((((chkKill lY 10 14 aF)&&(chkTr (unpackSw 0x68f64d6d075271160e0411c74d37df) lY lY aU cT))&&(chkKill lY 10 14 aU))&&(chkTr (unpackSw 0xe02636e15643df05a1dd65b4de3597e111d70958c40701b18960348631b7a168f51215e752) 66572251070 qJ ak fw)))&&((((fw.all (fun a=>ag.contains a))&&(checkNodeS lC mQ mR lx pv uJ 10 kB))&&(checkNodeS lC mQ mR lx 32 32 10 kC))&&(checkNodeS lC mQ mR lx 32 33 10 cY)))&&((((chkTr (unpackSw 0x68860e6d472074250a4905a25c418f2a12c301212441f) os os an bk)&&(checkNodeS lC mQ mR lx 32 32 10 a1))&&(aU.all (fun a=>an.contains a)))&&(chkTr (unpackSw vN) EI qr INP_ALL da))))&&(((((((checkNodeS lC mQ mR lx oJ 0x965861861862 10 kD)&&(nx.all (fun r=>[lU,63,lJ,mx,l9,lK].contains r)))&&(m1.all (fun r=>[lJ,63,mx,l9,lK].contains r)))&&(ak.all (fun a=>a==mx||aU.contains a)))&&((((nM.all (fun r=>[mx,63,l9,lK].contains r))&&(o3.all (fun r=>[l9,63,lK].contains r)))&&(rR.all (fun r=>[lK,63].contains r)))&&(aE.all (fun a=>af.contains a))))&&((((checkNodeS lC mQ mR lx 32 33 10 dh)&&(chkTr (unpackSw 0x15a1140e000808e7186e460c69289678a8104153095cc59354a4c8487509287) uK p3 ai cs))&&(chkTr (unpackSw 0x4994da51b55c59d5de) p5 uK ai fx))&&(fx.all (fun a=>ai.contains a))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma MR:X 771754926 INP_ALL 6:=U _ (G (G (G pp))) (Y 2397 xB)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RS:T lA az 14 od:=N (H (G (G pp))) (E DO (E DI (E (Z (F (G (G pp))) BC) (E MN (E MO (E (Z (F (G (G pp))) MP) (E (Z (F (G (G pp))) Af) (E (Z (F (G (G pp))) AC) (E (Y 2045 Dc) (E (Z (I (G (G pp))) DP) (E (Y 2045 MQ) (E (Y 2045 MR) J)))))))))))) (expandR lA mX mY lw sq 11 (Rq lA mX kv az od lw sq 0x9e79659a68a4924924 14) MM (all_first uU (Fn lA mX mY lw sq 13) 1 ML (all_next uU (Fn lA mX mY lw sq 13) 1 3 MK (all_next uU (Fn lA mX mY lw sq 13) 4 1 MJ MI))))
+lemma yf:X qY aw 8:=U _ (G (H (G pp))) (Z (G (I (G o9))) yQ)
+lemma DQ:X rI aO 8:=U _ (H (H (G pp))) (Z (F (H (G pp))) yf)
+lemma M8:T ml aO 10 []:=N (I (H (G pp))) (E DQ J) (by decide +kernel)
+lemma M6:T ml az 10 mn:=rootFree_of_subRefuteFrom _ (Z (F (G (G pp))) Dp)
+lemma M4:T ml aF 10 lS:=rootFree_of_subRefuteFrom _ (Z (I (F (F pa))) Am)
+lemma DR:X rI aS 8:=U _ (G (F (G pp))) (Z (H (I (F pa))) y4)
+lemma MS:X mv aS 9:=O (H (F (G pp))) (E DR J) (by decide +kernel)
+lemma M1:T ml aS 10 lI:=N (F (F (G pp))) (E MS J) (by decide +kernel)
+lemma AE:X sN INP_ALL 8:=U _ (I (F (G pp))) (Y 2973 zC)
+lemma DS:X ql ak 4:=U _ (G (I (G pp))) (Z (I (G (F pb))) y9)
+lemma DT:X 145600 ak 4:=U _ (H (I (G pp))) (Z (F (I (G pp))) DS)
+lemma MV:T oh aF 8 []:=N (I (I (G pp))) (E (Z (G (G (H pp))) DT) J) (by decide +kernel)
+lemma DU:X uD aj 6:=U _ (H (G (H pp))) (Z (H (F (H o8))) u0)
+lemma MT:T oh az 8 mq:=N (F (G (H pp))) (E (Z (F (G (G pp))) DU) J) (by decide +kernel)
+lemma MU:T oh ak 8 m4:=N (I (G (H pp))) (E DT (E (Y 4093 yc) (E (Y 4093 zU) (E (Y 4093 Dk) J)))) (by decide +kernel)
+lemma MW:T oh ak 8 mq:=B lK (G (H (H pp))) MT (rootFree_reqMono (I (F (F ph))) MU)
+lemma MX:T oh ak 8 []:=B lJ (H (H (H pp))) MV MW
+lemma DV:X oh ak 8:=subRefuteFrom_of_rootFree MX
+lemma AF:X qh ak 8:=U _ (F (H (H pp))) (Z (I (H (H pp))) DV)
+lemma DW:X uk ak 4:=U _ (G (F (H pp))) (Z (F (I (G pp))) DS)
+lemma DX:X 845 ak 4:=U _ (H (F (H pp))) (Z (G (F (G o7))) ub)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma M3:T ml ak 10 lD:=N (F (F (H pp))) (E (Y 4093 AE) (E AF (E (Y 4093 wK) (E DW (E DX (E (Y 4093 yG) (E (Y 4093 wt) J))))))) (expandR ml rN rO l5 ms 7 (Rq ml rN kz ak lD l5 ms 2513186461793 10) M0 (all_first AD (Fn ml rN rO l5 ms 9) 29 MZ MY))
+lemma M5:T ml ak 10 lI:=B l9 (I (F (H pp))) M1 (rootFree_reqMono (G (F (F pj))) M3)
+lemma M7:T ml ak 10 lS:=B lJ (H (H (H pp))) M4 M5
+lemma M9:T ml ak 10 mn:=B lK (G (H (H pp))) M6 (rootFree_reqMono (H (F (F pj))) M7)
+lemma Na:T ml ak 10 []:=B lU (G (I (H pp))) M8 M9
+lemma AG:X ml ak 10:=subRefuteFrom_of_rootFree Na
+lemma DY:X 49085340480 ak 10:=U _ (H (I (H pp))) (Z (F (I (H pp))) AG)
+lemma Nb:X qD aO 8:=U _ (I (I (H pp))) (Z (F (H (G pp))) yf)
+lemma Nc:X uH aO 8:=U _ (G (G (F pp))) (Z (F (H (G pp))) yf)
+lemma RT:T lA aO 14 oc:=N (H (G (F pp))) (E (Z (F (G (F pp))) Ag) (E (Z (F (G (F pp))) DY) (E (Y 3581 wX) (E Nb (E (Z (F (G (F pp))) AG) (E Nc J)))))) (by decide +kernel)
+lemma RU:T lA aK 14 [63,nv,mV,mm,mu,lJ,mx,l9,lU,lK]:=killP (I (G (F pp))) (Z (H (H (F pb))) vc)
+lemma RV:T lA aF 14 [63,nv,mV,mm,mu,mx,l9,lU,lZ,lK]:=killP (G (H (F pp))) As
+lemma Nd:X lY aU 10:=U _ (H (H (F pp))) (Z (H (F (H pn))) As)
+lemma RW:T lA aU 14 [63,nv,mV,mm,mu,lJ,l9,lU,lZ,lK]:=killP (F (H (F pp))) Nd
+lemma Of:X 66572251070 ak 10:=U _ (I (H (F pp))) (Z (G (F (F pp))) Dd)
+lemma NY:T lC al 10 []:=N (H (F (F pp))) (E yb (E Au J)) (by decide +kernel)
+lemma Nn:T lC az 10 [63]:=N (F (F (F pp))) (E DO J) (by decide +kernel)
+lemma Nl:T lC aS 10 rR:=N (I (F (F pp))) (E DR J) (by decide +kernel)
+lemma AH:X os an 9:=U _ (G (I (F pp))) (Z (F (I (G pk))) uS)
+lemma Nj:T lC aU 10 o3:=N (H (I (F pp))) (E (Z (F (I (F pp))) AH) J) (by decide +kernel)
+lemma Nh:T lC aF 10 nM:=N (H (I (F pp))) (E (Z (I (F (F pa))) wR) J) (by decide +kernel)
+lemma Nf:T lC aO 10 m1:=N (I (F (F pp))) (E DQ J) (by decide +kernel)
+lemma yg:X EI INP_ALL 8:=U _ (I (I (F pp))) (Y 2973 zC)
+lemma Ng:T lC ak 10 nx:=N (G (G (I pp))) (E (Y 4093 ud) (E (Y 4093 CC) (E (Y 4093 uT) (E (Y 4093 yg) (E (Y 4093 zI) (E DP (E DX (E DW J)))))))) (by decide +kernel)
+lemma Ni:T lC ak 10 m1:=B lU (G (I (H pp))) Nf (rootFree_reqMono (H (G (I pp))) Ng)
+lemma Nk:T lC ak 10 nM:=B lJ (H (H (H pp))) Nh (rootFree_reqMono (F (G (I pp))) Ni)
+lemma Nm:T lC ak 10 o3:=B mx (I (G (I pp))) Nj (rootFree_reqMono (G (H (I pp))) Nk)
+lemma No:T lC ak 10 rR:=B l9 (I (F (H pp))) Nl (rootFree_reqMono (H (H (I pp))) Nm)
+lemma NW:T lC ak 10 [63]:=B lK (G (H (H pp))) Nn (rootFree_reqMono (F (H (I pp))) No)
+lemma Nw:T lC aE 10 ty:=N (H (I (F pp))) (E (Z (I (H (I pp))) uS) J) (by decide +kernel)
+lemma Nu:T lC au 10 qL:=N (H (I (F pp))) (E (Z (I (I (F pf))) uS) J) (by decide +kernel)
+lemma Ns:T lC aT 10 oH:=N (G (F (I pp))) (E (Z (H (H (I pf))) u8) J) (by decide +kernel)
+lemma Np:X uK ai 7:=U _ (H (F (I pp))) (Z (F (H (I o9))) yW)
+lemma yh:X p5 ai 7:=U _ (F (F (I pp))) (Z (I (F (I pp))) Np)
+abbrev tW:List St:=(Rq lA mX kI ak nI lw 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Oe:(Rq lA mX kI ak nI lw 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+abbrev AI:List St:=(tW.take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N3:(tW.take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N2:(AI.take 7).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N1:(AI.drop 7).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Od:(tW.take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820 10 (tW.take 1) N3 (all_first AI (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12) 7 N2 N1))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Oc:((tW.drop 1).take 2).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev AJ:List St:=((tW.drop 3).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N6:((tW.drop 3).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N5:(AJ.take 10).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N4:(AJ.drop 10).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ob:((tW.drop 3).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820 10 ((tW.drop 3).take 1) N6 (all_first AJ (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 12) 10 N5 N4))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Oa:((tW.drop 4).take 7).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N9:((tW.drop 11).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N8:((tW.drop 12).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma N7:(tW.drop 13).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma ps:((((((((((checkNodeS lC mQ mR lx nj 9058403 10 kE)&&(nY.all (fun r=>[lU,63,rX,lJ,mx,l9].contains r)))&&(nn.all (fun r=>[l9,63,rX,lJ,mx].contains r)))&&(oH.all (fun r=>[mx,63,rX,lJ].contains r)))&&((((qL.all (fun r=>[lJ,63,rX].contains r))&&(checkNodeS lC mQ mR lx nj 9058403 10 kF))&&(chkTr (unpackSw 0x4f64d7d24d11d014344f7418c35c52c401b79b49d19c10941071c88458b28a0e13cf6db843561243095809) os pF ad cX))&&(nh.all (fun r=>[lU,63,rX,mm,lJ,mx,l9].contains r))))&&((((mT.all (fun r=>[l9,63,rX,mm,lJ,mx].contains r))&&(np.all (fun r=>[lJ,63,rX,mm,mx].contains r)))&&(ad.all (fun a=>a==mx||bp.contains a)))&&(oI.all (fun r=>[mx,63,rX,mm].contains r))))&&((((checkNodeS lC mQ mR lx 32 33 10 df)&&(checkNodeS lC mQ mR lx nj 9054306 10 kG))&&(checkNodeS lC mQ mR lx o2 0x8619249228618a3 10 kH))&&(mO.all (fun r=>[lU,63,rX,nv,mm,lJ,mx,l9,lK].contains r))))&&(((((((mr.all (fun r=>[lJ,63,rX,nv,mm,mx,l9,lK].contains r))&&(mG.all (fun r=>[mx,63,rX,nv,mm,l9,lK].contains r)))&&(mZ.all (fun r=>[l9,63,rX,nv,mm,lK].contains r)))&&(nF.all (fun r=>[lK,63,rX,nv,mm].contains r)))&&((((o4.all (fun r=>[nv,63,rX,mm].contains r))&&(nL.all (fun r=>[mm,63,rX].contains r)))&&(ty.all (fun r=>[rX,63].contains r)))&&(chkTr (unpackSw 0x4515d775d2cb16301f0e20a1060124) 33806219200 lC INP_ALL fy)))&&((((chkTr (unpackSw tg) oA qh ak fz)&&(fz.all (fun a=>ak.contains a)))&&(chkTr (unpackSw mS) we oh ak c2))&&(chkTr (unpackSw pD) qb we ak fA)))&&((((fA.all (fun a=>ak.contains a))&&(chkTr (unpackSw 0x4483073ca38934c40b5cc48754a5094c858b75a2c81428e0) 570566784 qm ak bG))&&(chkTr (unpackSw 0x54b50958a4c75c848c1cc2c70c50411413d134d44d6dd6597598637df8df) 1365 q5 ak aM))&&(chkTr (unpackSw 0x54b50958a4c85cc4870c53d16dd863) 1430 q5 ak aM))))&&(((((((checkNodeS lA mX mY lw 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14 kI)&&(chkTr (unpackSw 0x38d4504e05a351f4a15e25646427056816037446c62072ca) EJ tL c3 fB))&&(fB.all (fun a=>aE.contains a)))&&(chkKill EJ 10 14 c3))&&((((chkKill my 10 14 aI)&&(chkTr (unpackSw 0x8dc81d85e79b8997da2d62172581952931d45134971500910d200f10d04e69961d38d311) oS m8 aN bW))&&(chkTr (unpackSw 0x8c68037c2885781844) my oS aY fC))&&(fC.all (fun a=>aN.contains a))))&&((((chkKill my 10 14 aY)&&(chkKill mt 12 14 aJ))&&(chkTr (unpackSw 0xdc6d011d71118849401a7a060e3021c94d505b7e164f34315e752) lY lY c4 fD))&&(fD.all (fun a=>aW.contains a))))&&((((chkKill lY 10 14 c4)&&(chkKill qK 11 14 bh))&&(bh.all (fun a=>an.contains a)))&&(chkTr (unpackSw 0x6816036c670574464251355820724c38d3d281f864) up qV al bj))))&&(((((((chkTr (unpackSw v4) uK p5 al cV)&&(chkTr (unpackSw 0x64860b74c7076ca6897a3005497311) qx tv al fE))&&(fE.all (fun a=>al.contains a)))&&(checkNodeS lA mX mY lw qO 0x299e7924925965965 14 kJ))&&((((chkTr (unpackSw 0x34d41938130745f3d34d959d50548b5e355d64b71c68460a7621c72022e00411041617df8a2) oz my aV bB)&&(chkKill oz 10 14 aV))&&(chkKill oS 10 14 aZ))&&(chkKill oS 10 14 aN)))&&((((chkKill mt 12 14 ax)&&(chkTr (unpackSw 0x40839431a4603c24e058c51849e5e454670769e75f6c120c2e32450601230a401f1610e48e2) sC mH a7 cb))&&(chkKill sC 10 14 a7))&&(chkKill qK 11 14 aX)))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Nq:T lC aH 10 nn:=N (G (G (G ps))) (E (Z (F (F (I pf))) wr) (E (Y 3567 yg) (E (Y 3567 wW) (E (Z (I (F (I pf))) yh) J)))) (by decide +kernel)
+lemma Nr:T lC af 10 nY:=N (H (I (F pp))) (E uS J) (by decide +kernel)
+lemma Nt:T lC af 10 nn:=B lU (G (H (G pg))) Nq (rootFree_reqMono (H (G (G ps))) Nr)
+lemma Nv:T lC af 10 oH:=B l9 (F (H (G pg))) Ns (rootFree_reqMono (F (G (G ps))) Nt)
+lemma Nx:T lC af 10 qL:=B mx (G (F (H pg))) Nu (rootFree_reqMono (I (G (G ps))) Nv)
+lemma NU:T lC af 10 ty:=B lJ (I (G (G pg))) Nw (rootFree_reqMono (G (H (G ps))) Nx)
+lemma NF:T lC bp 10 nL:=N (H (I (F pp))) (E (Z (H (H (F pn))) AH) J) (by decide +kernel)
+lemma ND:T lC aC 10 oI:=N (H (I (F pp))) (E (Z (F (G (F pn))) wR) J) (by decide +kernel)
+lemma NB:T lC aW 10 np:=N (G (F (I pp))) (E (Z (I (F (F pb))) u8) J) (by decide +kernel)
+lemma Nz:T lC aA 10 mT:=N (H (H (G ps))) (E (Z (H (H (G o8))) Bs) (E (Y 3579 AE) (E (Y 3579 wW) (E (Z (G (H (G o8))) yh) J)))) (by decide +kernel)
+lemma Ny:X os ad 9:=U _ (F (H (G ps))) (Z (F (G (H po))) Ay)
+lemma NA:T lC ad 10 nh:=N (H (I (F pp))) (E Ny J) (by decide +kernel)
+lemma NC:T lC ad 10 mT:=B lU (H (H (G pc))) Nz (rootFree_reqMono (I (H (G ps))) NA)
+lemma NE:T lC ad 10 np:=B l9 (I (H (G pc))) NB (rootFree_reqMono (G (F (G ps))) NC)
+lemma NG:T lC ad 10 oI:=B lJ (G (H (G pc))) ND (rootFree_reqMono (H (F (G ps))) NE)
+lemma NS:T lC ad 10 nL:=B mx (F (F (G ps))) NF (rootFree_reqMono (I (F (G ps))) NG)
+lemma NQ:T lC aj 10 o4:=N (G (I (G ps))) (E Ax J) (by decide +kernel)
+lemma NO:T lC ar 10 nF:=N (G (F (I pp))) (E u8 J) (by decide +kernel)
+lemma NL:T lC an 10 mZ:=N (H (I (F pp))) (E AH J) (by decide +kernel)
+lemma NJ:T lC ah 10 mG:=N (H (I (F pp))) (E wR J) (by decide +kernel)
+lemma NH:T lC ai 10 mr:=N (H (I (G ps))) (E (Y 3583 wz) (E (Y 3583 uT) (E (Y 3583 ud) (E yh J)))) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma NI:T lC INP_ALL 10 mO:=N (F (I (G ps))) (E wW (E wz (E uT (E zI (E ud (E xF (E ve (E Dg (E yg (E AE J)))))))))) (by decide +kernel)
+lemma NK:T lC INP_ALL 10 mr:=B lU (H (H (G pf))) NH (rootFree_reqMono (I (I (G ps))) NI)
+lemma NN:T lC INP_ALL 10 mG:=B lJ (I (G (H ph))) NJ (rootFree_reqMono (G (G (H ps))) NK)
+lemma NP:T lC INP_ALL 10 mZ:=B mx (G (F (G pf))) NL (rootFree_reqMono (H (G (H ps))) NN)
+lemma NR:T lC INP_ALL 10 nF:=B l9 (F (H (G pf))) NO (rootFree_reqMono (F (G (H ps))) NP)
+lemma NT:T lC INP_ALL 10 o4:=B lK (F (F (F ph))) NQ (rootFree_reqMono (I (G (H ps))) NR)
+lemma NV:T lC INP_ALL 10 nL:=B nv (G (G (F pe))) NS (rootFree_reqMono (G (H (H ps))) NT)
+lemma NX:T lC INP_ALL 10 ty:=B mm (I (G (F pe))) NU (rootFree_reqMono (H (H (H ps))) NV)
+lemma NZ:T lC INP_ALL 10 [63]:=B rX (I (F (H pl))) NW (rootFree_reqMono (F (H (H ps))) NX)
+lemma N0:T lC INP_ALL 10 []:=B 63 (F (G (F pe))) NY NZ
+lemma wZ:X lC INP_ALL 10:=subRefuteFrom_of_rootFree N0
+lemma D0:X 33806219200 INP_ALL 10:=U _ (I (H (H ps))) (Y 3031 wZ)
+lemma Og:X oA ak 8:=U _ (G (F (H ps))) (Z (H (F (H ps))) AF)
+lemma DZ:X we ak 8:=U _ (F (F (H ps))) (Z (I (H (H pp))) DV)
+lemma Oh:X qb ak 8:=U _ (I (F (H ps))) (Z (G (I (H ps))) DZ)
+lemma Oi:X 570566784 ak 4:=U _ (H (I (H ps))) (Z (F (F (I o6))) yP)
+lemma Oj:X 1365 ak 4:=U _ (F (I (H ps))) (Z (G (F (G o7))) ub)
+lemma Ok:X 1430 ak 4:=U _ (I (I (H ps))) (Z (G (F (G o7))) ub)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma RX:T lA ak 14 nI:=N (G (G (F ps))) (E xo (E Ag (E Of (E (Y 4093 wZ) (E (Y 4093 D0) (E DY (E (Y 4093 wX) (E u2 (E (Y 4093 zl) (E (Y 4093 Cb) (E (Y 4093 wT) (E (Y 4093 wS) (E AF (E (Y 4093 xH) (E Og (E Oh (E DZ (E AG (E (Y 4093 Az) (E (Y 4093 zZ) (E (Y 4093 wL) (E (Y 4093 ye) (E Oi (E xp (E Oj (E Ok (E (Y 4093 xi) (E (Y 4093 yG) (E (Y 4093 yc) J))))))))))))))))))))))))))))) (expandR lA mX mY lw 0x20820820820820820820820820820820820820820820 11 (Rq lA mX kI ak nI lw 0x20820820820820820820820820820820820820820820 0x28a28a69a699e79e68e59659659659669e28e38e3924 14) Oe (all_first tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 1 Od (all_next tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 1 2 Oc (all_next tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 3 1 Ob (all_next tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 4 7 Oa (all_next tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 11 1 N9 (all_next tW (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820 13) 12 1 N8 N7)))))))
+lemma Ol:X EJ c3 10:=U _ (H (G (F ps))) (Z (F (G (F ps))) Cm)
+lemma RY:T lA c3 14 [rX,nv,mV,mm,mu,lJ,mx,lU,lZ,lK]:=killP (I (G (F ps))) Ol
+lemma RZ:T lA aI 14 [rX,nv,mV,mm,mu,lJ,mx,l9,lU,lZ]:=killP (G (H (F ps))) w9
+lemma D1:X oS aN 10:=U _ (H (H (F ps))) (Z (F (I (F pj))) z9)
+lemma Om:X my aY 10:=U _ (F (H (F ps))) (Z (I (H (F ps))) D1)
+lemma R0:T lA aY 14 [rX,nv,mV,mm,mu,lJ,mx,l9,lZ,lK]:=killP (G (F (F ps))) Om
+lemma R1:T lA aJ 14 [rX,nv,mV,mm,mu,lJ,mx,l9,lU,lK]:=killP (H (F (F ps))) (Z (F (G (I pa))) vc)
+lemma On:X lY c4 10:=U _ (F (F (F ps))) (Z (I (F (F ps))) DF)
+lemma R2:T lA c4 14 [rX,nv,mV,mm,mu,mx,l9,lU,lZ,lK]:=killP (G (I (F ps))) On
+lemma R3:T lA bh 14 [rX,nv,mV,mm,mu,lJ,l9,lU,lZ,lK]:=killP (H (I (F ps))) (Z (F (I (F ps))) wU)
+lemma Oo:X up al 8:=U _ (I (I (F ps))) (Z (H (G (H pc))) xr)
+lemma Op:X uK al 8:=U _ (G (G (I ps))) (Z (H (H (I pn))) Au)
+lemma Oq:X qx al 9:=U _ (H (G (I ps))) (Z (F (G (I ps))) z5)
+lemma R4:T lA al 14 nG:=N (I (G (I ps))) (E yb (E Oo (E Op (E zw (E xw (E xM (E Oq (E z5 (E w8 (E A7 (E B8 J))))))))))) (by decide +kernel)
+lemma Os:X oz aV 10:=U _ (G (H (I ps))) (Z (I (F (I o8))) w9)
+lemma R5:T lA aV 14 [63,rX,nv,mV,mm,lJ,mx,lU,lZ,lK]:=killP (H (H (I ps))) Os
+lemma R6:T lA aZ 14 [63,rX,nv,mV,mm,lJ,mx,l9,lU,lZ]:=killP (F (H (I ps))) Cw
+lemma R7:T lA aN 14 [63,rX,nv,mV,mm,lJ,mx,l9,lZ,lK]:=killP (I (H (I ps))) D1
+lemma R8:T lA ax 14 [63,rX,nv,mV,mm,lJ,mx,l9,lU,lK]:=killP (G (F (I ps))) (Z (F (G (G pa))) vc)
+lemma Ot:X sC a7 10:=U _ (H (F (I ps))) (Z (G (F (I o7))) yy)
+lemma R9:T lA a7 14 [63,rX,nv,mV,mm,mx,l9,lU,lZ,lK]:=killP (F (F (I ps))) Ot
+lemma Sa:T lA aX 14 [63,rX,nv,mV,mm,lJ,l9,lU,lZ,lK]:=killP (I (F (I ps))) (Z (H (G (H pd))) wU)
+abbrev AL:List St:=(Rq lW oV k9 INP_ALL mC lN pL 0x259658e28a2861 11).flatMap (kidsL lW lN pL 10)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Pa:(Rq lW oV k9 INP_ALL mC lN pL 0x259658e28a2861 11).all (fun s=>!isGoalW oV s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma O9:(AL.take 24).all (Fn lW oV oB lN pL 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma O8:(AL.drop 24).all (Fn lW oV oB lN pL 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pt:((((((((((chkTr (unpackSw 0x4c858b5094875cc54a0601230a101f1640e2) rb qr ap cn)&&(chkTr (unpackSw 0x64d60e7527116d068f1c77df0414d3) tV rb ap fF))&&(fF.all (fun a=>ap.contains a)))&&(checkNodeS wf 1785882 14721060 0xffffffffffffff nq 596789408 9 kK))&&((((chkTr (unpackSw 0x4c858b5094875cc54a64870b68960774c6ca) 257982 wf ad c5)&&(c5.all (fun a=>ad.contains a)))&&(chkTr (unpackSw 0x38d4123d25014835865455c44c220728c24c1040c681f8a486469971e6de) 162279 s8 ad fG))&&(fG.all (fun a=>ad.contains a))))&&((((chkTr (unpackSw 0x5264d7d14d01cf7418c55c42c379d49c19b5a22a1255) t5 pU ad br)&&(chkTr (unpackSw 0x38d5014835855445c64c22031812852442c61c208181f699) 28679 s9 ad bJ))&&(chkTr (unpackSw 0x38d4c858b5074895cc54a64870b68960774c6ca20708181f) 79040 s3 ad a2))&&(checkNodeS 228855 217555 11300 0x3ffffffffffff ms 2513169422432 9 kL)))&&((((checkNodeS tY 217563 44580 0x1fffffffffffffffffff pv pv 10 kM)&&(chkTr (unpackSw 0x35940738145f3d34da5885024995e055a65e70c68661f7646e01cc2052e32630461610e18e2) 22906492245 tY ah fH))&&(fH.all (fun a=>ad.contains a)))&&(checkNodeS lW oV oB lN 32 32 11 kN)))&&(((((((checkNodeS mU rW rs l3 32 34 10 kO)&&(chkTr (unpackSw 0x2081cb2870a00630e216411f02180e7d18508d288d78f3943573d645841331569a65d719) A4 sW aB bN))&&(checkNodeS mU rW rs l3 32 34 10 fI))&&(checkNodeS mU rW rs l3 32 33 10 cQ))&&((((chkTr (unpackSw 0x21a1c22602d428218e0990410df15310e00d81c7df8d689f79039b3593dc45541a31b51d4d955c5d759b49a69e719) py qY ax bl)&&(chkTr (unpackSw 0x1cb2870a10630e216411f0207df89f3953573d64584133144d359365d719) A4 sW aJ bN))&&(checkNodeS mU rW rs l3 nj 8792162 10 kP))&&(nA.all (fun r=>[mu,nv,mV,mm].contains r))))&&((((oY.all (fun r=>[mV,nv,mm].contains r))&&(checkNodeS lW oV oB lN pv 2081 11 kQ))&&(chkTr (unpackSw 0x34340939b31b4553e14c558b51d4895cb5636427086826037456e01c628c2051862640411060df7df8a481f) 22906406229 wf ar c5))&&(chkTr (unpackSw 0x38930941b3e145534350a4a159c5625e24c420729925f2e11c109901b11d0e315c05d89e8647dc71a) 357913941 228855 ar fJ)))&&((((fJ.all (fun a=>ad.contains a))&&(checkNodeS lW oV oB lN pv uJ 11 kR))&&(checkNodeS lW oV oB lN pv 2146 11 kS))&&(chkTr (unpackSw 0x56251f5a44e05e34a120728c0e20a112306016401f38d4126e269f724660763621) 24702186967 mI ap bY))))&&(((((((checkNodeS lW oV oB lN 32 32 11 kT)&&(checkNodeS lW oV oB lN 32 34 11 eY))&&(checkNodeS tz 370758099 21242884 nf 32 32 10 fK))&&(checkNodeS lW oV oB lN 32 32 11 kU))&&((((checkNodeS lW oV oB lN 32 34 11 kV)&&(chkTr (unpackSw 0x2cb5d78e314545175d) 25088062912 vZ ae fL))&&(fL.all (fun a=>ae.contains a)))&&(checkNodeS lW oV oB lN 32 32 11 kW)))&&((((checkNodeS lW oV oB lN 32 34 11 c8)&&(checkNodeS uq 604131649 16779300 qX 32 32 7 kX))&&(checkNodeS ng sR th nf pv uJ 9 kY))&&(checkNodeS ng sR th nf 32 31 9 fK)))&&((((checkNodeS ng sR th nf 32 32 9 kZ)&&(checkNodeS ng sR th nf 32 31 9 k0))&&(checkNodeS ng sR th nf 32 33 9 k3))&&(chkTr (unpackSw 0x38d5136427056816037466c420781f) uh pK INP_ALL a4))))&&(((((((chkTr (unpackSw 0x6d054a64d0414c73591d37df7525cc68f50971158b) uq Eo INP_ALL k4)&&(checkNodeS ng sR th nf oJ 0x8a28a38e38e3 9 k5))&&(oo.all (fun r=>[lK,rX,nv,mm,lZ].contains r)))&&(nZ.all (fun r=>[nv,rX,mm,lZ].contains r)))&&((((oT.all (fun r=>[lZ,rX,mm].contains r))&&(chkTr (unpackSw 0x88a10740858c70981c09939a51e0df3e0564302486454) tz ng INP_ALL dg))&&(chkTr (unpackSw 0x38d4e05a351f4a15e45626427056816037466c4207) 25082033623 tz INP_ALL k6))&&(chkTr (unpackSw mS) wg o1 INP_ALL di)))&&((((chkTr (unpackSw 0x5d74518e314575d2cb) rq wg INP_ALL k7)&&(chkTr (unpackSw 0x30f7951894a160301b8977057d46428566c48d8746) 24702185495 rq INP_ALL k8))&&(checkNodeS lW oV oB lN pL 0x259658e28a2861 11 k9))&&(mC.all (fun r=>[nv,63,rX,mV,mm,mu,lJ,mx,l9,lZ].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma D2:X rb ap 9:=U _ (G (G (G pt))) (Z (G (H (G o9))) BA)
+lemma Px:X tV ap 9:=U _ (H (G (G pt))) (Z (F (G (G pt))) D2)
+lemma D3:X wf ad 9:=O (I (G (G pt))) (E zv (E xd (E Bc (E zg (E (Y 4091 yO) J))))) (by decide +kernel)
+lemma Oy:X 257982 ad 9:=U _ (G (H (G pt))) (Z (H (H (G pt))) D3)
+lemma Ou:X 162279 ad 7:=U _ (F (H (G pt))) (Z (I (H (G pt))) BK)
+lemma Ov:X t5 ad 4:=U _ (G (F (G pt))) (Z (H (H (H o7))) yp)
+lemma Ow:X 28679 ad 4:=U _ (H (F (G pt))) (Z (H (I (H pa))) xk)
+lemma Ox:X 79040 ad 4:=U _ (F (F (G pt))) (Z (F (G (G o7))) uL)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma AK:X 228855 ad 9:=O (I (F (G pt))) (E DN (E Ou (E CQ (E Ov (E Ow (E Bt (E Ox J))))))) (by decide +kernel)
+lemma Oz:X tY ad 10:=O (G (I (G pt))) (E Oy (E AK J)) (by decide +kernel)
+lemma OA:X 22906492245 ah 10:=U _ (H (I (G pt))) (Z (F (I (G pt))) Oz)
+lemma Pu:T lW ah 11 []:=N (I (I (G pt))) (E OA J) (by decide +kernel)
+lemma OM:T mU aL 10 []:=N (G (G (H pt))) (E Ch J) (by decide +kernel)
+lemma OB:X A4 aB 7:=U _ (H (G (H pt))) (Z (I (G (G pb))) y6)
+lemma OK:T mU aB 10 qQ:=N (F (G (H pt))) (E OB J) (by decide +kernel)
+lemma OI:T mU aq 10 nW:=N (I (G (H pt))) (E uN J) (by decide +kernel)
+lemma OC:X py ax 8:=U _ (G (H (H pt))) (Z (F (H (G pp))) yf)
+lemma OG:T mU ax 10 oY:=N (I (G (H pt))) (E OC J) (by decide +kernel)
+lemma OD:X A4 aJ 7:=U _ (H (H (H pt))) (Z (I (G (G pb))) y6)
+lemma OE:T mU aJ 10 nA:=N (F (G (H pt))) (E OD J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma OF:T mU ag 10 rU:=N (F (H (H pt))) (E (Y 3071 uR) (E zP (E xV (E wI J)))) (by decide +kernel)
+lemma OH:T mU ag 10 nA:=B 63 (F (I (H pf))) OE OF
+lemma OJ:T mU ag 10 oY:=B mu (I (I (H pf))) OG (rootFree_reqMono (I (H (H pt))) OH)
+lemma OL:T mU ag 10 nW:=B mV (G (F (G pl))) OI (rootFree_reqMono (G (F (H pt))) OJ)
+lemma ON:T mU ag 10 qQ:=B nv (H (G (F pf))) OK OL
+lemma OO:T mU ag 10 []:=B mm (F (F (H pf))) OM ON
+lemma OP:X mU ag 10:=subRefuteFrom_of_rootFree OO
+lemma Ps:T lW ag 11 mq:=N (H (F (H pt))) (E Ck (E OP J)) (by decide +kernel)
+lemma D4:X 22906406229 ar 9:=U _ (F (F (H pt))) (Z (H (H (G pt))) D3)
+lemma OQ:X 357913941 ar 9:=U _ (I (F (H pt))) (Z (G (I (H pt))) AK)
+lemma Pq:T lW ar 11 me:=N (H (I (H pt))) (E D4 (E OQ J)) (by decide +kernel)
+lemma Po:T lW an 11 mi:=N (F (I (H pt))) (E xt (E y8 J)) (by decide +kernel)
+lemma OR:X 24702186967 ap 10:=U _ (I (I (H pt))) (Z (F (I (H pk))) xX)
+lemma Pm:T lW ap 11 m6:=N (G (G (F pt))) (E OR J) (by decide +kernel)
+lemma Pk:T lW al 11 nD:=N (H (G (F pt))) (E xw J) (by decide +kernel)
+lemma OS:X tz ak 10:=O (F (G (F pt))) (E xo J) (by decide +kernel)
+lemma Ph:T lW ak 11 nr:=N (I (G (F pt))) (E OS J) (by decide +kernel)
+lemma Pf:T lW af 11 mA:=N (G (H (F pt))) (E xx J) (by decide +kernel)
+lemma OT:X 25088062912 ae 10:=U _ (H (H (F pt))) (Z (F (H (F pt))) Aj)
+lemma Pd:T lW ae 11 mj:=N (I (H (F pt))) (E OT J) (by decide +kernel)
+lemma Pb:T lW ad 11 mb:=N (G (F (F pt))) (E Cc J) (by decide +kernel)
+lemma OU:X uq af 7:=O (H (F (F pt))) (E uZ J) (by decide +kernel)
+lemma O4:T ng af 9 []:=N (F (F (F pt))) (E OU (E xA J)) (by decide +kernel)
+lemma O2:T ng ak 9 qQ:=N (I (F (F pt))) (E xo J) (by decide +kernel)
+lemma O0:T ng ag 9 ox:=N (G (I (F pt))) (E DL J) (by decide +kernel)
+lemma OY:T ng ad 9 oT:=N (H (I (F pt))) (E AK J) (by decide +kernel)
+lemma OW:T ng aj 9 nZ:=N (F (I (F pt))) (E AC J) (by decide +kernel)
+lemma D5:X uh INP_ALL 5:=U _ (I (I (F pt))) (Y 1238 wE)
+lemma OV:X uq INP_ALL 6:=U _ (G (G (I pt))) (Y 2461 xE)
+lemma OX:T ng INP_ALL 9 oo:=N (H (G (I pt))) (E ve (E wE (E Ah (E yM (E D5 (E OV (E B2 (E z3 J)))))))) (by decide +kernel)
+lemma OZ:T ng INP_ALL 9 nZ:=B lK (F (F (F ph))) OW (rootFree_reqMono (F (G (I pt))) OX)
+lemma O1:T ng INP_ALL 9 oT:=B nv (G (G (F pe))) OY (rootFree_reqMono (I (G (I pt))) OZ)
+lemma O3:T ng INP_ALL 9 ox:=B lZ (I (H (G pf))) O0 (rootFree_reqMono (G (H (I pt))) O1)
+lemma O5:T ng INP_ALL 9 qQ:=B rX (I (F (H pl))) O2 O3
+lemma O6:T ng INP_ALL 9 []:=B mm (I (G (F pe))) O4 O5
+lemma O7:X ng INP_ALL 9:=subRefuteFrom_of_rootFree O6
+lemma D6:X tz INP_ALL 9:=U _ (H (H (I pt))) (Y 3543 O7)
+lemma D9:X 25082033623 INP_ALL 9:=U _ (F (H (I pt))) (Y 1503 D6)
+lemma D7:X wg INP_ALL 8:=U _ (I (H (I pt))) (Y 2525 DE)
+lemma D8:X rq INP_ALL 8:=U _ (G (F (I pt))) (Y 2556 D7)
+lemma yi:X 24702185495 INP_ALL 8:=U _ (H (F (I pt))) (Y 1532 D8)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Pc:T lW INP_ALL 11 mC:=N (F (F (I pt))) (E D6 (E D9 (E D8 (E yi (E CM (E uR (E wu (E ve (E zK J))))))))) (expandR lW oV oB lN pL 8 (Rq lW oV k9 INP_ALL mC lN pL 0x259658e28a2861 11) Pa (all_first AL (Fn lW oV oB lN pL 10) 24 O9 O8))
+lemma Pe:T lW INP_ALL 11 mb:=B nv (G (G (F pe))) Pb (rootFree_reqMono (I (F (I pt))) Pc)
+abbrev uW:List St:=(Rq lA mX li aj n1 lw 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma P0:(Rq lA mX li aj n1 lw 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PZ:(uW.take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev uX:List St:=((uW.drop 3).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PV:((uW.drop 3).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PU:(uX.take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PT:((uX.drop 1).take 7).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
+abbrev AM:List St:=((uX.drop 8).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820 11)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PQ:((uX.drop 8).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PP:(AM.take 10).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PO:(AM.drop 10).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 11)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PS:((uX.drop 8).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820 9 ((uX.drop 8).take 1) PQ (all_first AM (Fn lA mX mY lw 0x20820820820820820820820820820820820820 11) 10 PP PO))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PR:(uX.drop 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PY:((uW.drop 3).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820 10 ((uW.drop 3).take 1) PV (all_first uX (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12) 1 PU (all_next uX (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12) 1 7 PT (all_next uX (Fn lA mX mY lw 0x20820820820820820820820820820820820820 12) 8 1 PS PR))))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PX:((uW.drop 4).take 5).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PW:(uW.drop 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev AN:List St:=(Rq lA mX lk ai nU lw qO 0x269e79e78a38e4924 14).flatMap (kidsL lA lw qO 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qc:(Rq lA mX lk ai nU lw qO 0x269e79e78a38e4924 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qb:(AN.take 11).all (Fn lA mX mY lw qO 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qa:(AN.drop 11).all (Fn lA mX mY lw qO 13)=true:=by decide +kernel
+abbrev AO:List St:=(Rq lX oC ln ah mn ly ur 0x8a49268628a28a28a2924 11).flatMap (kidsL lX ly ur 10)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qi:(Rq lX oC ln ah mn ly ur 0x8a49268628a28a28a2924 11).all (fun s=>!isGoalW oC s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qh:(AO.take 45).all (Fn lX oC oD ly ur 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qg:(AO.drop 45).all (Fn lX oC oD ly ur 10)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma pu:((((((((((mb.all (fun r=>[mV,63,rX,mm,mu,lJ,mx,l9,lZ].contains r))&&(mj.all (fun r=>[mm,63,rX,mu,lJ,mx,l9,lZ].contains r)))&&(mA.all (fun r=>[rX,63,mu,lJ,mx,l9,lZ].contains r)))&&(m6.all (fun r=>[mx,lJ,l9,lZ].contains r)))&&((((chkTr (unpackSw vB) ss r3 ap a8)&&(chkTr (unpackSw 0x5614e049f5225e45a30db05a01909c15e11d2493cf) 30541873152 px ap aQ))&&(checkNodeS lA mX mY lw qO 0x279e78a3924924925 14 la))&&(chkTr (unpackSw 0x59b71540f1038a12895de4da55c499) 16110120960 r8 ar bg)))&&((((chkTr (unpackSw 0x38965d04534b1d17e34d73073ca44c) up p5 ar cv)&&(chkTr (unpackSw 0x40839a3024543e058c51e4865647096036e11852630601230a10041640e27a2) pG mv ar bo))&&(chkTr (unpackSw 0x30f7951894a160301b41089628a5a270411c3507e21ca4d665c0448566c48d8746) qw pB ar ct))&&(checkNodeS lA mX mY lw oJ 0x9a7924925965 14 lc)))&&((((chkTr (unpackSw l8) 937390135 mI aj bY)&&(checkNodeS m3 sD sE lF 32 33 10 ld))&&(checkNodeS m3 sD sE lF qM 141539 10 le))&&(checkNodeS m3 sD sE lF 32 34 10 lf)))&&(((((((checkNodeS m3 sD sE lF 32 33 10 d6)&&(chkTr (unpackSw 0x31893154a160f79b0431c93614db6557cf39b51b6a10c524b3d75636d185d42359d4585e4764) 22554084672 2929344 INP_ALL lg))&&(checkNodeS m3 sD sE lF ms 2581905942691 10 lh))&&(pT.all (fun r=>[mV,rX,nv,mu].contains r)))&&((((pO.all (fun r=>[nv,rX,mu].contains r))&&(q3.all (fun r=>[mu,rX].contains r)))&&(chkTr (unpackSw 0x4127c28037818868448c528c59871e) 12516335 m3 aj db))&&(db.all (fun a=>ag.contains a))))&&((((chkTr (unpackSw 0x85255824c3e46de0c678d80e5142083a069a0828a459828c41271e1068d2) 45108338688 ot aj ce)&&(chkTr (unpackSw 0x71e10641228c8a4598) 47982840576 ra INP_ALL dJ))&&(chkTr (unpackSw 0x5e3466527e44d81cc15c4447508e25d62ca00431061c7a249618a11c4047108a259628a0d03dc09b39b) 704643114 t5 aj bO))&&(checkNodeS lA mX mY lw 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14 li)))&&((((checkNodeS rS 639258635 161783844 lF 32 32 10 fa)&&(checkNodeS rS 639258635 161783844 lF ms 2305936468131 10 lj))&&(ai.all (fun a=>a==mV||aw.contains a)))&&(chkTr (unpackSw mS) 51266908160 rS ai di))))&&(((((((di.all (fun a=>ai.contains a))&&(chkTr (unpackSw 0x1605c09012214a1981de2122a431535b4214d959f720) uC uC ai cg))&&(checkNodeS lA mX mY lw qO 0x269e79e78a38e4924 14 lk))&&(chkKill mt 12 14 ag))&&((((checkNodeS lX oC oD ly pv uJ 11 fM)&&(chkTr (unpackSw rK) wh tN ah bE))&&(chkTr (unpackSw 0x8495552613c36cf0db78730160139b68388b4057057c83426428cc446746) 31138514781 wh ah fN))&&(fN.all (fun a=>ah.contains a))))&&((((chkTr (unpackSw 0x4f3501d14d064d7d210940a58a70788c1614625e275f01b31c49c0d53d6395) lT EI INP_ALL ll)&&(chkTr (unpackSw 0x71e59828c0a101f0e2124163060412) oA qh ah fO))&&(fO.all (fun a=>ah.contains a)))&&(chkTr (unpackSw 0x25c1da10129970759340d89f21b2de) 6125015 qW ah bU)))&&((((chkTr (unpackSw rP) qb oA ah fP)&&(fP.all (fun a=>ah.contains a)))&&(checkNodeS tT 11811754203 17186465280 lx qM 149538 9 lm))&&(checkNodeS lX oC oD ly ur 0x8a49268628a28a28a2924 11 ln))))&&(((((((checkNodeS lX oC oD ly pv 2210 11 lp)&&(checkNodeS lX oC oD ly 32 33 11 cF))&&(checkNodeS lX oC oD ly 32 34 11 ef))&&(checkNodeS lX oC oD ly 32 33 11 lq))&&((((checkNodeS lX oC oD ly 32 33 11 cM)&&(checkNodeS lX oC oD ly 32 34 11 lr))&&(checkNodeS lX oC oD ly sq 0x8a28a59659658a28e3 11 lt))&&(l6.all (fun r=>[l9,63,rX,nv,mV,mu,lJ,mx,lU,lZ].contains r))))&&((((mf.all (fun r=>[nv,63,rX,mV,mu,lJ,mx,lU,lZ].contains r))&&(mk.all (fun r=>[mV,63,rX,mu,lJ,mx,lU,lZ].contains r)))&&(mB.all (fun r=>[rX,63,mu,lJ,mx,lU,lZ].contains r)))&&(m7.all (fun r=>[mx,lJ,lU,lZ].contains r))))&&(((true&&true)&&true)&&true)))=true:=by decide +kernel
+lemma Pg:T lW INP_ALL 11 mj:=B mV (H (H (F pe))) Pd (rootFree_reqMono (G (G (G pu))) Pe)
+lemma Pj:T lW INP_ALL 11 mA:=B mm (I (G (F pe))) Pf (rootFree_reqMono (H (G (G pu))) Pg)
+lemma Pl:T lW INP_ALL 11 nr:=B rX (I (F (H pl))) Ph (rootFree_reqMono (F (G (G pu))) Pj)
+lemma Pn:T lW INP_ALL 11 nD:=B 63 (F (G (F pe))) Pk Pl
+lemma Pp:T lW INP_ALL 11 m6:=B mu (H (G (G pf))) Pm Pn
+lemma Pr:T lW INP_ALL 11 mi:=B mx (G (F (G pf))) Po (rootFree_reqMono (I (G (G pu))) Pp)
+lemma Pt:T lW INP_ALL 11 me:=B l9 (F (H (G pf))) Pq (rootFree_reqMono (I (F (G pn))) Pr)
+lemma Pv:T lW INP_ALL 11 mq:=B lZ (I (H (G pf))) Ps (rootFree_reqMono (G (G (F pm))) Pt)
+lemma Pw:T lW INP_ALL 11 []:=B lJ (I (G (H ph))) Pu Pv
+lemma Ea:X lW INP_ALL 11:=subRefuteFrom_of_rootFree Pw
+lemma Py:X ss ap 6:=U _ (G (H (G pu))) (Z (G (G (H o8))) w6)
+lemma Pz:X 30541873152 ap 6:=U _ (H (H (G pu))) (Z (H (H (H o9))) uM)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Sb:T lA ap 14 n0:=N (F (H (G pu))) (E At (E Px (E D2 (E yV (E De (E xz (E (Y 4063 xI) (E (Y 4063 Ea) (E Py (E Pz (E w6 J))))))))))) (by decide +kernel)
+lemma Eb:X 16110120960 ar 8:=U _ (I (H (G pu))) (Z (H (H (H pa))) y1)
+lemma PA:X up ar 8:=U _ (G (F (G pu))) (Z (I (H (H pa))) u8)
+lemma PB:X pG ar 9:=U _ (H (F (G pu))) (Z (H (F (G pg))) zR)
+lemma PC:X qw ar 6:=U _ (F (F (G pu))) (Z (I (H (G pa))) yX)
+lemma Sc:T lA ar 14 nT:=N (I (F (G pu))) (E Eb (E PA (E u8 (E D4 (E PB (E xg (E PC (E (Y 3839 va) J)))))))) (by decide +kernel)
+lemma P1:X 937390135 aj 10:=U _ (G (I (G pu))) (Z (F (I (H pk))) xX)
+lemma PK:T m3 aK 10 []:=N (H (I (G pu))) (E BS J) (by decide +kernel)
+lemma PI:T m3 ax 10 uG:=N (F (I (G pu))) (E (Z (H (G (G pa))) yU) (E (Z (F (G (G pa))) u0) (E (Z (F (G (G pa))) xV) J))) (by decide +kernel)
+lemma PG:T m3 aB 10 q3:=N (I (I (G pu))) (E BE J) (by decide +kernel)
+lemma PE:T m3 aq 10 pO:=N (G (G (H pu))) (E yR J) (by decide +kernel)
+lemma PD:X 22554084672 INP_ALL 4:=U _ (H (G (H pu))) (Y 718 zU)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma PF:T m3 ag 10 pT:=N (F (G (H pu))) (E Bf (E (Y 3071 zm) (E xV (E yZ (E y0 (E (Y 3071 wu) (E (Y 3071 PD) J))))))) (by decide +kernel)
+lemma PH:T m3 ag 10 pO:=B mV (G (F (G pl))) PE (rootFree_reqMono (I (G (H pu))) PF)
+lemma PJ:T m3 ag 10 q3:=B nv (H (G (F pf))) PG (rootFree_reqMono (G (H (H pu))) PH)
+lemma PL:T m3 ag 10 uG:=B mu (I (I (H pf))) PI (rootFree_reqMono (H (H (H pu))) PJ)
+lemma PM:T m3 ag 10 []:=B rX (G (I (H pf))) PK PL
+lemma PN:X m3 ag 10:=subRefuteFrom_of_rootFree PM
+lemma P2:X 12516335 aj 10:=U _ (F (H (H pu))) (Z (I (H (H pu))) PN)
+lemma P3:X 45108338688 aj 6:=U _ (G (F (H pu))) (Z (H (H (H o8))) wo)
+lemma P4:X 47982840576 INP_ALL 5:=U _ (H (F (H pu))) (Y 1842 xi)
+lemma P5:X 704643114 aj 4:=U _ (F (F (H pu))) (Z (G (I (G pb))) xm)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Sd:T lA aj 14 n1:=N (I (F (H pu))) (E (Y 2047 x9) (E P1 (E P2 (E xv (E (Y 2047 wN) (E (Y 2047 xO) (E (Y 2047 zX) (E Aw (E Ax (E Af (E AC (E (Y 2047 C7) (E (Y 2047 zZ) (E (Y 2047 CK) (E (Y 2047 B3) (E Ae (E DU (E P3 (E (Y 2047 P4) (E (Y 2047 uu) (E (Y 2047 u4) (E (Y 2047 zp) (E yD (E P5 (E Bl J))))))))))))))))))))))))) (expandR lA mX mY lw 0x20820820820820820820820820820820820820 11 (Rq lA mX li aj n1 lw 0x20820820820820820820820820820820820820 0x29a69a28a289e79e79e79e69a59659659238e2 14) P0 (all_first uW (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13) 3 PZ (all_next uW (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13) 3 1 PY (all_next uW (Fn lA mX mY lw 0x20820820820820820820820820820820820820 13) 4 5 PX PW))))
+lemma P6:T rS aw 10 []:=N (G (I (H pu))) (E xU J) (by decide +kernel)
+lemma P7:T rS ai 10 nR:=N (H (I (H pu))) (E vd (E yh (E (Y 3583 wv) (E (Y 3583 uz) (E (Y 3583 zx) (E (Y 3583 z4) (E Dt J))))))) (by decide +kernel)
+lemma P8:T rS ai 10 []:=B mV (F (I (H pu))) P6 P7
+lemma P9:X rS ai 10:=subRefuteFrom_of_rootFree P8
+lemma Qd:X 51266908160 ai 10:=U _ (I (I (H pu))) (Z (G (G (F pu))) P9)
+lemma Qe:X uC ai 6:=U _ (H (G (F pu))) (Z (I (I (H o8))) Bg)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Se:T lA ai 14 nU:=N (F (G (F pu))) (E C4 (E zt (E zu (E Qd (E (Y 3583 wZ) (E (Y 3583 wX) (E C0 (E Be (E Qe (E vd (E (Y 3583 va) J))))))))))) (expandR lA mX mY lw qO 11 (Rq lA mX lk ai nU lw qO 0x269e79e78a38e4924 14) Qc (all_first AN (Fn lA mX mY lw qO 13) 11 Qb Qa))
+lemma Sf:T lA ag 14 [63,rX,nv,mV,mm,mu,lJ,mx,l9,lU,lK]:=killP (I (G (F pu))) vc
+lemma QF:T lX ai 11 []:=N (G (H (F pu))) (E zt (E zu J)) (by decide +kernel)
+lemma Ec:X wh ah 6:=U _ (H (H (F pu))) (Z (G (G (H ph))) xQ)
+lemma Qj:X 31138514781 ah 6:=U _ (F (H (F pu))) (Z (I (H (F pu))) Ec)
+lemma Qk:X lT INP_ALL 8:=U _ (G (F (F pu))) (Y 2967 yg)
+lemma Ed:X oA ah 8:=U _ (H (F (F pu))) (Z (F (F (F pu))) Dr)
+lemma Ql:X 6125015 ah 8:=U _ (I (F (F pu))) (Z (I (H (H pf))) wI)
+lemma Qf:X qb ah 8:=U _ (G (I (F pu))) (Z (H (I (F pu))) Ed)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qm:X tT ah 9:=O (F (I (F pu))) (E xQ (E Qf (E wO J))) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QD:T lX ah 11 mn:=N (I (I (F pu))) (E Qj (E Ec (E (Y 4031 xZ) (E (Y 4031 Qk) (E Ed (E (Y 4031 zH) (E (Y 4031 xH) (E CO (E Ql (E Qm (E wO (E (Y 4031 zY) (E (Y 4031 xP) (E (Y 4031 wG) J)))))))))))))) (expandR lX oC oD ly ur 8 (Rq lX oC ln ah mn ly ur 0x8a49268628a28a28a2924 11) Qi (all_first AO (Fn lX oC oD ly ur 10) 45 Qh Qg))
+lemma QB:T lX ag 11 oK:=N (G (H (F pu))) (E zM (E xu J)) (by decide +kernel)
+lemma Qz:T lX an 11 oa:=N (G (G (I pu))) (E BX (E xt J)) (by decide +kernel)
+lemma Qx:T lX ap 11 m7:=N (H (G (I pu))) (E xz J) (by decide +kernel)
+lemma Qv:T lX al 11 nE:=N (F (G (I pu))) (E zw J) (by decide +kernel)
+lemma Qt:T lX ak 11 ns:=N (I (G (I pu))) (E Df J) (by decide +kernel)
+lemma Qr:T lX ae 11 mB:=N (H (G (I pu))) (E uQ J) (by decide +kernel)
+lemma Qp:T lX ad 11 mk:=N (G (H (I pu))) (E wB J) (by decide +kernel)
+lemma Qn:T lX ar 11 mf:=N (H (H (I pu))) (E Eb J) (by decide +kernel)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Qo:T lX INP_ALL 11 l6:=N (F (H (I pu))) (E zm (E vb (E xZ (E yi (E wu (E D5 (E Aa (E DD (E yK (E zH (E wG (E xH J)))))))))))) (by decide +kernel)
+lemma Qq:T lX INP_ALL 11 mf:=B l9 (F (H (G pf))) Qn (rootFree_reqMono (I (H (I pu))) Qo)
+lemma Qs:T lX INP_ALL 11 mk:=B nv (G (G (F pe))) Qp (rootFree_reqMono (G (F (I pu))) Qq)
+lemma Qu:T lX INP_ALL 11 mB:=B mV (H (H (F pe))) Qr (rootFree_reqMono (H (F (I pu))) Qs)
+lemma Qw:T lX INP_ALL 11 ns:=B rX (I (F (H pl))) Qt (rootFree_reqMono (F (F (I pu))) Qu)
+lemma Qy:T lX INP_ALL 11 nE:=B 63 (F (G (F pe))) Qv Qw
+lemma QA:T lX INP_ALL 11 m7:=B mu (H (G (G pf))) Qx Qy
+lemma QC:T lX INP_ALL 11 oa:=B mx (G (F (G pf))) Qz (rootFree_reqMono (I (F (I pu))) QA)
+abbrev AP:List St:=(Rq lA mX lu ah nV lw ur 0x9e79e79e5964924924922 14).flatMap (kidsL lA lw ur 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QK:(Rq lA mX lu ah nV lw ur 0x9e79e79e5964924924922 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QJ:(AP.take 8).all (Fn lA mX mY lw ur 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QI:(AP.drop 8).all (Fn lA mX mY lw ur 13)=true:=by decide +kernel
+abbrev q4:List St:=(Rq lA mX lv INP_ALL nB lw 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 13)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ru:(Rq lA mX lv INP_ALL nB lw 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+abbrev AQ:List St:=(q4.take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QQ:(q4.take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QP:(AQ.take 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QO:(AQ.drop 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rs:(q4.take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 (q4.take 1) QQ (all_first AQ (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QP QO))
+abbrev AR:List St:=((q4.drop 1).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QT:((q4.drop 1).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QS:(AR.take 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QR:(AR.drop 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rr:((q4.drop 1).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 1).take 1) QT (all_first AR (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QS QR))
+abbrev AS:List St:=((q4.drop 2).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QW:((q4.drop 2).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QV:(AS.take 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QU:(AS.drop 9).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rp:((q4.drop 2).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 2).take 1) QW (all_first AS (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 9 QV QU))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ro:((q4.drop 3).take 4).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rn:((q4.drop 7).take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rm:((q4.drop 10).take 2).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev AT:List St:=((q4.drop 12).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QZ:((q4.drop 12).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QY:(AT.take 14).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma QX:(AT.drop 14).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rl:((q4.drop 12).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 12).take 1) QZ (all_first AT (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 14 QY QX))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rk:((q4.drop 13).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rj:((q4.drop 14).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ri:((q4.drop 15).take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rh:((q4.drop 18).take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rg:((q4.drop 21).take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev uY:List St:=((q4.drop 24).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q4:((q4.drop 24).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q3:(uY.take 3).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q2:((uY.drop 3).take 5).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q1:((uY.drop 8).take 4).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q0:(uY.drop 12).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rf:((q4.drop 24).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 24).take 1) Q4 (all_first uY (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 3 Q3 (all_next uY (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 3 5 Q2 (all_next uY (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 8 4 Q1 Q0))))
+abbrev AU:List St:=((q4.drop 25).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q7:((q4.drop 25).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q6:(AU.take 19).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q5:(AU.drop 19).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Re:((q4.drop 25).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 25).take 1) Q7 (all_first AU (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 19 Q6 Q5))
+abbrev AV:List St:=((q4.drop 26).take 1).flatMap (kidsL lA lw 0x20820820820820820820820820820820820820820820820820820820820 12)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Ra:((q4.drop 26).take 1).all (fun s=>!isGoalW mX s.ws)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q9:(AV.take 14).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Q8:(AV.drop 14).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rd:((q4.drop 26).take 1).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=(expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 10 ((q4.drop 26).take 1) Ra (all_first AV (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 12) 14 Q9 Q8))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rc:((q4.drop 27).take 5).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Rb:(q4.drop 32).all (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13)=true:=by decide +kernel
+abbrev Sj:List ℕ:=[3823,2031,3567,3055,4015,3951,4079,3831,2039,3575,3063,4023,3959,4087,3835,2043,3579,3067,4027,3963,4091,3837,2045,3581,3069,4029,3965,4093,3838,2046,3582,3070,4030,3966,4094,3807,2015,3551,3039,3999,3935,4063,3839,2047,3583,3071,4031,3967,4095]
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma uA:(((((((oa.all (fun r=>[lZ,lJ,lU].contains r))&&(chkTr (unpackSw 0xe212301f0601640a1) tV sN ah cz))&&(chkTr (unpackSw 0x68770175f6d364d08b1630d70512e12551cf5215a35e449f5644d24603e08e2) sC os ah bk))&&(chkTr (unpackSw 0x2475530c185f6d93cd) rk pC ah a6))&&((((checkNodeS lA mX mY lw ur 0x9e79e79e5964924924922 14 lu)&&(chkKill qK 11 14 an))&&(chkTr (unpackSw 0xe20a112306016401f) 51254590400 lC INP_ALL fy))&&(checkNodeS lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14 lv)))&&(((true&&true)&&true)&&true))&&(((true&&true)&&true)&&true))=true:=by decide +kernel
+lemma QE:T lX INP_ALL 11 oK:=B lZ (I (H (G pf))) QB (rootFree_reqMono (G (G uA)) QC)
+lemma QG:T lX INP_ALL 11 mn:=B lJ (I (G (H ph))) QD QE
+lemma QH:T lX INP_ALL 11 []:=B lU (H (H (G pf))) QF QG
+lemma Ee:X lX INP_ALL 11:=subRefuteFrom_of_rootFree QH
+lemma QL:X tV ah 9:=U _ (H (G uA)) (Z (G (I (G pc))) xq)
+lemma QM:X sC ah 9:=U _ (F (G uA)) (Z (F (I (G pk))) uS)
+lemma QN:X rk ah 6:=U _ (I (G uA)) (Z (I (F (G pa))) wx)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Sg:T lA ah 14 nV:=N (G (H uA)) (E (Y 4031 Ee) (E QL (E wP (E DJ (E QM (E xq (E wR (E (Y 4031 yi) (E zj (E (Y 4031 wL) (E (Y 4031 C6) (E (Y 4031 z3) (E (Y 4031 ye) (E QN J)))))))))))))) (expandR lA mX mY lw ur 11 (Rq lA mX lu ah nV lw ur 0x9e79e79e5964924924922 14) QK (all_first AP (Fn lA mX mY lw ur 13) 8 QJ QI))
+lemma Sh:T lA an 14 [63,rX,nv,mV,mm,mu,lJ,l9,lU,lZ,lK]:=killP (H (H uA)) wU
+lemma Rv:X 51254590400 INP_ALL 10:=U _ (F (H uA)) (Y 3031 wZ)
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Si:T lA INP_ALL 14 nB:=N (I (H uA)) (E Ee (E wX (E z8 (E x9 (E Ea (E D0 (E Cg (E wZ (E xI (E Rv (E Du (E D9 (E CE (E yd (E yi (E zG (E wH (E ya (E wS (E uT (E D7 (E xT (E wT (E xG (E xZ (E wG (E zX (E CU (E DK (E zn (E wv (E zl (E Dh (E uR (E uw (E zO (E ud (E va (E z4 J))))))))))))))))))))))))))))))))))))))) (expandR lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 11 (Rq lA mX lv INP_ALL nB lw 0x20820820820820820820820820820820820820820820820820820820820 0x279a69a69a69a69a69659659659659659659659649248e38e38e28a28a2 14) Ru (all_first q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 1 Rs (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 1 1 Rr (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 2 1 Rp (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 3 4 Ro (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 7 3 Rn (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 10 2 Rm (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 12 1 Rl (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 13 1 Rk (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 14 1 Rj (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 15 3 Ri (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 18 3 Rh (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 21 3 Rg (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 24 1 Rf (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 25 1 Re (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 26 1 Rd (all_next q4 (Fn lA mX mY lw 0x20820820820820820820820820820820820820820820820820820820820 13) 27 5 Rc Rb)))))))))))))))))
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+lemma Sk:X 68719476735 INP_ALL 14:=coverTop (masks:=Sj) (by decide +kernel) (E Rw (E Rx (E Ry (E Rz (E RA (E RB (E RC (E RD (E RE (E RF (E RG (E RH (E RI (E RJ (E RK (E RL (E RM (E RN (E RO (E RP (E RQ (E RR (E RS (E RT (E RU (E RV (E RW (E RX (E RY (E RZ (E R0 (E R1 (E R2 (E R3 (E R4 (E R5 (E R6 (E R7 (E R8 (E R9 (E Sa (E Sb (E Sc (E Sd (E Se (E Sf (E Sg (E Sh (E Si J)))))))))))))))))))))))))))))))))))))))))))))))))
 
-lemma main_refute : SubRefute 68719476735 14 := subRefute_of_all Se
+lemma main_refute : SubRefute 68719476735 14 := subRefute_of_all Sk
 
 theorem refute_core (C : Circuit) (hF : ∀ g ∈ C.gates, okGateN g) (hs : C.size ≤ 14)
     (hrep : PEqualNP.Represents.Represents (fun (u : Fin 6) (v : Fin 6) => (12718920155 : ℕ).testBit (6 * u.val + v.val)) C) : False := by
